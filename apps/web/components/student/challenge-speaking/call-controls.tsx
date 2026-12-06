@@ -1,6 +1,6 @@
 'use client'
 
-import { Loader2, MessageSquare, Mic, MicOff, PhoneOff, Settings2, ShieldAlert, Target, Video, VideoOff } from 'lucide-react'
+import { Loader2, MessageSquare, Mic, MicOff, PhoneOff, Settings2, ShieldAlert, SkipForward, Target, Video, VideoOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface ControlButtonProps {
@@ -51,6 +51,7 @@ interface CallControlsProps {
   onOpenChat?: () => void
   onOpenMission?: () => void
   onOpenReport?: () => void
+  onNext?: () => void
   onLeave?: () => void
   leaveLabel: string
   leaveTone?: 'neutral' | 'danger'
@@ -70,6 +71,7 @@ export function CallControls({
   onOpenChat,
   onOpenMission,
   onOpenReport,
+  onNext,
   onLeave,
   leaveLabel,
   leaveTone = 'danger',
@@ -121,6 +123,12 @@ export function CallControls({
         {onOpenReport && (
           <ControlButton label="Laporkan peserta" onClick={onOpenReport} disabled={disabled}>
             <ShieldAlert className="h-4 w-4" aria-hidden />
+          </ControlButton>
+        )}
+
+        {onNext && (
+          <ControlButton label="Cari partner baru" onClick={onNext} disabled={disabled}>
+            <SkipForward className="h-4 w-4" aria-hidden />
           </ControlButton>
         )}
 

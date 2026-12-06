@@ -16,6 +16,7 @@ import {
 } from '@/components/student/practice/practice-ui'
 import { LevelCardGrid } from '@/components/student/practice/level-cards'
 import { ScoreDialog } from '@/components/student/score-dialog'
+import { groupListeningSets } from '@/lib/listening-sets'
 
 type LevelId = 'beginner' | 'intermediate' | 'advanced'
 type Phase = 'levels' | 'briefing' | 'unavailable' | 'listening' | 'deck' | 'result'
@@ -36,10 +37,11 @@ export function ListeningTest() {
   const [played, setPlayed] = useState(false)
   const [playBlocked, setPlayBlocked] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [setIndex, setSetIndex] = useState(0)
   const [cursor, setCursor] = useState(0)
-  const [answers, setAnswers] = useState<Array<number | null>>([])
-  const [results, setResults] = useState<Array<boolean | null>>([])
-  const [correctOptions, setCorrectOptions] = useState<Array<number | null>>([])
+  const [answers, setAnswers] = useState<Record<string, number>>({})
+  const [results, setResults] = useState<Record<string, boolean>>({})
+  const [correctOptions, setCorrectOptions] = useState<Record<string, number | null>>({})
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [scoreOpen, setScoreOpen] = useState(false)
@@ -66,25 +68,35 @@ export function ListeningTest() {
       .catch(() => setError('Latihan listening belum dapat dimuat. Coba lagi nanti.'))
   }, [])
 
-  const items = level && banks ? banks[level] : []
-  const current = items[cursor] ?? null
-  const audioUrl = current?.audioUrl ?? null
+  const items = useMemo(() => (level && banks ? banks[level] : []), [level, banks])
+  const sets = useMemo(() => groupListeningSets(items), [items])
+  const currentSet = sets[setIndex] ?? null
+  const current = currentSet?.items[cursor] ?? null
+  const audioUrl = currentSet?.audioUrl ?? null
   const { peaks } = useAudioPeaks(audioUrl, 64)
+
+  const totalQuestions = items.length
+  const answeredCount = Object.keys(answers).length
+  const setOffset = sets.slice(0, setIndex).reduce((sum, set) => sum + set.items.length, 0)
+  const questionNumber = setOffset + cursor + 1
+  const lastInSet = currentSet ? cursor + 1 >= currentSet.items.length : false
+  const lastSet = setIndex + 1 >= sets.length
 
   const levelOptions: LevelOption[] = useMemo(
     () =>
       LEVELS.map((entry) => {
-        const count = banks?.[entry.id].length ?? 0
-        const hasAudio = (banks?.[entry.id] ?? []).every((item) => Boolean(item.audioUrl))
+        const levelItems = banks?.[entry.id] ?? []
+        const levelSets = groupListeningSets(levelItems)
+        const hasAudio = levelSets.length > 0 && levelSets.every((set) => Boolean(set.audioUrl))
         return {
           id: entry.id,
           name: entry.name,
           english: entry.english,
-          count,
-          detail: `${entry.topic} · sekali putar · ${count} pertanyaan`,
-          disabled: count === 0 || !hasAudio,
+          count: levelItems.length,
+          detail: `${entry.topic} · ${levelSets.length} rekaman · ${levelItems.length} pertanyaan`,
+          disabled: levelItems.length === 0 || !hasAudio,
           disabledReason:
-            count === 0
+            levelItems.length === 0
               ? 'Belum ada pertanyaan listening untuk level ini.'
               : 'Belum ada audio untuk level ini. Suara sintetis browser tidak dipakai sebagai pengganti.',
           action: 'Mulai sesi',
@@ -94,16 +106,16 @@ export function ListeningTest() {
   )
 
   function selectLevel(id: string) {
-    const next = id as LevelId
-    setLevel(next)
+    setLevel(id as LevelId)
     setPhase('briefing')
     setPlayed(false)
     setPlayBlocked(false)
     setProgress(0)
+    setSetIndex(0)
     setCursor(0)
-    setAnswers([])
-    setResults([])
-    setCorrectOptions([])
+    setAnswers({})
+    setResults({})
+    setCorrectOptions({})
     setSubmitError(null)
   }
 
@@ -116,8 +128,8 @@ export function ListeningTest() {
     setPhase('listening')
   }
 
-  // Every question carries its own recording, so entering the listening phase
-  // starts that item's single play. The click that got here is the gesture.
+  // One recording answers every question in its set, so the listening phase
+  // starts that set's single play. The click that got here is the gesture.
   useEffect(() => {
     if (phase !== 'listening') return
     const element = audioRef.current
@@ -125,41 +137,62 @@ export function ListeningTest() {
     element.currentTime = 0
     setPlayed(true)
     void element.play().catch(() => setPlayBlocked(true))
-  }, [phase, cursor])
+  }, [phase, setIndex])
 
   function advance() {
-    setCursor((value) => value + 1)
-    setProgress(0)
-    setPlayed(false)
-    setPlayBlocked(false)
-    setPhase('listening')
+    if (!currentSet) return
+    if (cursor + 1 < currentSet.items.length) {
+      setCursor((value) => value + 1)
+      return
+    }
+    if (setIndex + 1 < sets.length) {
+      setSetIndex((value) => value + 1)
+      setCursor(0)
+      setProgress(0)
+      setPlayed(false)
+      setPlayBlocked(false)
+      setPhase('listening')
+      return
+    }
+    void submitDeck()
   }
 
   function choose(optionIndex: number) {
-    setAnswers((current) => current.map((value, index) => (index === cursor ? optionIndex : value)))
+    if (!current) return
+    setAnswers((state) => ({ ...state, [current.id]: optionIndex }))
   }
 
   async function submitDeck() {
+    const submissions: Array<{ item: AudioItem; selected: number }> = []
+    for (const item of items) {
+      const selected = answers[item.id]
+      if (selected === undefined) {
+        setSubmitError('Masih ada pertanyaan yang belum dijawab.')
+        return
+      }
+      submissions.push({ item, selected })
+    }
+
     setSubmitting(true)
     setSubmitError(null)
     try {
-      const nextResults: boolean[] = []
-      const nextCorrect: Array<number | null> = []
-      for (let index = 0; index < items.length; index += 1) {
+      const nextResults: Record<string, boolean> = {}
+      const nextCorrect: Record<string, number | null> = {}
+      for (const { item, selected } of submissions) {
         const response = await fetch('/api/student/question-bank', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            questionId: items[index].id,
-            selectedOption: answers[index],
+            questionId: item.id,
+            selectedOption: selected,
             attemptId: crypto.randomUUID(),
           }),
         })
         if (!response.ok) throw new Error('SUBMIT_FAILED')
         const payload = (await response.json()) as { data?: { isCorrect?: boolean; correctOption?: number } }
         if (!payload.data) throw new Error('SUBMIT_FAILED')
-        nextResults.push(payload.data.isCorrect === true)
-        nextCorrect.push(payload.data.correctOption ?? null)
+        nextResults[item.id] = payload.data.isCorrect === true
+        nextCorrect[item.id] = payload.data.correctOption ?? null
       }
       setResults(nextResults)
       setCorrectOptions(nextCorrect)
@@ -196,10 +229,10 @@ export function ListeningTest() {
           <PanelHeader label="Aturan sesi" />
           <ul className="divide-y divide-rule">
             {[
-              'Audio berdurasi sekitar satu menit.',
-              'Audio hanya bisa diputar satu kali. Tidak ada tombol ulang.',
-              'Topik diacak dan tidak ditampilkan sebelum audio dimulai.',
-              'Pertanyaan muncul satu per satu setelah audio selesai.',
+              'Dua rekaman per level, masing-masing sekitar satu menit.',
+              'Setiap rekaman hanya bisa diputar satu kali. Tidak ada tombol ulang.',
+              'Satu rekaman menjawab lima pertanyaan.',
+              'Pertanyaan muncul satu per satu setelah rekaman selesai.',
               'Skor akhir dihitung server, bukan di browser.',
             ].map((rule) => (
               <li key={rule} className="px-4 py-3 text-[12px] leading-relaxed text-muted-foreground">
@@ -214,6 +247,7 @@ export function ListeningTest() {
 
   if (phase === 'briefing') {
     const entry = LEVELS.find((item) => item.id === level)
+    const perSet = sets[0]?.items.length ?? 0
     return (
       <div className="mx-auto w-full max-w-[640px]">
         <Panel>
@@ -223,7 +257,7 @@ export function ListeningTest() {
               {entry?.name}
             </h2>
             <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
-              {entry?.topic}. {items.length} rekaman satu menit; setiap rekaman diputar sekali, lalu satu pertanyaan
+              {entry?.topic}. {sets.length} rekaman; setiap rekaman diputar sekali, lalu {perSet} pertanyaan
               muncul.
             </p>
             <dl className="mt-5 grid grid-cols-3 divide-x divide-rule border-y border-rule">
@@ -240,6 +274,21 @@ export function ListeningTest() {
                 <p className="mt-1.5 font-mono text-[13px] text-foreground">{items.length}</p>
               </div>
             </dl>
+            <ul className="mt-5 divide-y divide-rule border-y border-rule">
+              {sets.map((set, index) => (
+                <li key={set.id} className="flex items-center justify-between gap-3 px-1 py-2.5">
+                  <span className="min-w-0 text-[12px] leading-relaxed text-foreground">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                      Rekaman {index + 1}
+                    </span>
+                    <span className="mt-0.5 block truncate">{set.title}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                    {set.items.length} soal
+                  </span>
+                </li>
+              ))}
+            </ul>
             <div className="mt-5 flex flex-wrap items-center gap-2">
               <Button onClick={startAudio} className="gap-1.5">
                 <Play className="size-3.5" aria-hidden="true" /> Mulai audio
@@ -286,7 +335,7 @@ export function ListeningTest() {
       <div className="mx-auto w-full max-w-[640px]">
         <Panel>
           <PanelHeader
-            label={`Rekaman ${cursor + 1} dari ${items.length}`}
+            label={`Rekaman ${setIndex + 1} dari ${sets.length}`}
             right={
               <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
                 {played ? 'Sedang diputar' : 'Siap'}
@@ -294,7 +343,11 @@ export function ListeningTest() {
             }
           />
           <div className="px-5 py-6">
-            <div className="flex h-20 items-end gap-[2px]" aria-hidden="true">
+            <p className="text-[13px] font-semibold leading-relaxed text-foreground">{currentSet?.title}</p>
+            <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+              Rekaman ini menjawab {currentSet?.items.length ?? 0} pertanyaan
+            </p>
+            <div className="mt-4 flex h-20 items-end gap-[2px]" aria-hidden="true">
               {(peaks ?? new Array(64).fill(0)).map((peak, index) => {
                 const filled = index / 64 <= progress
                 return (
@@ -320,11 +373,7 @@ export function ListeningTest() {
               }}
               onEnded={() => {
                 setProgress(1)
-                if (cursor === 0) {
-                  setAnswers(items.map(() => null))
-                  setResults(items.map(() => null))
-                  setCorrectOptions(items.map(() => null))
-                }
+                setCursor(0)
                 setPhase('deck')
               }}
               className="hidden"
@@ -350,13 +399,13 @@ export function ListeningTest() {
     )
   }
 
-  if (phase === 'deck' && current) {
-    const selected = answers[cursor]
+  if (phase === 'deck' && current && currentSet) {
+    const selected = answers[current.id]
     return (
       <div className="mx-auto w-full max-w-[640px]">
         <div className="flex items-center justify-between gap-3 border-b border-rule pb-3">
           <MonoLabel>
-            {cursor + 1} dari {items.length}
+            Rekaman {setIndex + 1}/{sets.length} · Soal {cursor + 1}/{currentSet.items.length}
           </MonoLabel>
           <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
             <Lock className="size-3" aria-hidden="true" /> Audio sudah diputar
@@ -364,8 +413,11 @@ export function ListeningTest() {
         </div>
 
         <div className="pt-6">
-          <p className="text-pretty text-[17px] font-medium leading-[1.55] text-foreground">{current.prompt}</p>
-          <div className="mt-4 space-y-2">
+          <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+            {questionNumber} dari {totalQuestions} · {currentSet.title}
+          </p>
+          <p className="mt-2 text-pretty text-[17px] font-medium leading-[1.55] text-foreground">{current.prompt}</p>
+          <div className="mt-4 space-y-2" role="group" aria-label="Pilihan jawaban">
             {current.options.map((option, index) => (
               <button
                 key={option}
@@ -393,14 +445,21 @@ export function ListeningTest() {
         ) : null}
 
         <div className="mt-5 flex items-center justify-between border-t border-rule pt-4">
-          <MonoLabel>{cursor + 1 >= items.length ? 'Pertanyaan terakhir' : 'Rekaman berikutnya menyusul'}</MonoLabel>
-          {cursor + 1 >= items.length ? (
-            <Button size="sm" onClick={submitDeck} disabled={answers.some((value) => value === null) || submitting}>
+          <MonoLabel>
+            {lastInSet
+              ? lastSet
+                ? 'Pertanyaan terakhir'
+                : 'Rekaman berikutnya menyusul'
+              : 'Pertanyaan berikutnya'}
+          </MonoLabel>
+          {lastInSet && lastSet ? (
+            <Button size="sm" onClick={submitDeck} disabled={answeredCount < totalQuestions || submitting}>
               {submitting ? 'Menyimpan…' : 'Kumpulkan'}
             </Button>
           ) : (
-            <Button size="sm" onClick={advance} disabled={selected === null} className="gap-1.5">
-              Berikutnya <ArrowRight className="size-3.5" aria-hidden="true" />
+            <Button size="sm" onClick={advance} disabled={selected === undefined} className="gap-1.5">
+              {lastInSet ? 'Rekaman berikutnya' : 'Berikutnya'}
+              <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           )}
         </div>
@@ -409,7 +468,7 @@ export function ListeningTest() {
   }
 
   if (phase === 'result') {
-    const correct = results.filter(Boolean).length
+    const correct = items.filter((item) => results[item.id] === true).length
     const score = items.length === 0 ? 0 : Math.round((correct / items.length) * 100)
     return (
       <div className="mx-auto w-full max-w-[640px]">
@@ -429,8 +488,10 @@ export function ListeningTest() {
         </div>
 
         <ul className="mt-4 divide-y divide-rule border-y border-rule">
-          {items.map((item, index) => {
-            const isCorrect = results[index] === true
+          {items.map((item) => {
+            const isCorrect = results[item.id] === true
+            const selected = answers[item.id]
+            const correctOption = correctOptions[item.id]
             return (
               <li key={item.id} className="px-1 py-3">
                 <div className="flex items-start gap-2">
@@ -442,8 +503,10 @@ export function ListeningTest() {
                   <div className="min-w-0">
                     <p className="text-[13px] leading-relaxed text-foreground">{item.prompt}</p>
                     <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                      Jawabanmu: {answers[index] === null ? 'Belum ada' : item.options[answers[index] as number]}
-                      {correctOptions[index] !== null ? ` · Benar: ${item.options[correctOptions[index] as number]}` : ''}
+                      Jawabanmu: {selected === undefined ? 'Belum ada' : item.options[selected]}
+                      {correctOption !== null && correctOption !== undefined
+                        ? ` · Benar: ${item.options[correctOption]}`
+                        : ''}
                     </p>
                   </div>
                 </div>

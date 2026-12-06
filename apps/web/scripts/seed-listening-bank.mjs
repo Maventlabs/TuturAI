@@ -1,15 +1,17 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { cert, getApps, initializeApp } from 'firebase-admin/app'
 import { getFirestore, Timestamp } from 'firebase-admin/firestore'
-import { LISTENING_BANK } from './listening-bank-data.mjs'
+import { LISTENING_SETS, recordingOf, transcriptOf } from './listening-bank-data.mjs'
 
 /**
- * Publishes the authored Listening bank: ten one-minute recordings per level.
+ * Publishes the authored Listening bank: two recordings per level, five
+ * questions per recording.
  *
- * Each document points at the WAV rendered by `render-listening-audio.mjs`, so
- * the player streams a static file instead of calling a TTS provider at
- * runtime. Older listening documents without a recording are archived, because
- * a question the student cannot hear is not answerable.
+ * Every question in a set points at the same WAV rendered by
+ * `render-listening-audio.mjs`, so the player streams one static file per
+ * recording instead of one file per question. Older listening documents without
+ * a recording are archived, because a question the student cannot hear is not
+ * answerable.
  */
 
 function loadLocalEnv() {
@@ -56,39 +58,50 @@ function rotateOptions(options, correctOption, target) {
   }
 }
 
-const documents = LISTENING_BANK.map((item, index) => {
-  const filename = `${item.id}.wav`
+const documents = []
+let rotation = 0
+
+for (const set of LISTENING_SETS) {
+  const recording = recordingOf(set)
+  const filename = `${recording.id}.wav`
   if (!existsSync(new URL(filename, AUDIO_DIR))) {
-    throw new Error(`Missing recording for ${item.id}; run scripts/render-listening-audio.mjs first`)
+    throw new Error(`Missing recording for ${set.id}; run scripts/render-listening-audio.mjs first`)
   }
 
-  const { options, correctOption } = rotateOptions(
-    item.question.options,
-    item.question.correctOption,
-    index % item.question.options.length,
-  )
+  set.questions.forEach((question, order) => {
+    const { options, correctOption } = rotateOptions(
+      question.options,
+      question.correctOption,
+      rotation % question.options.length,
+    )
+    rotation += 1
 
-  return {
-    id: item.id,
-    data: {
-      contentType: 'listening',
-      skill: 'listening',
-      level: item.level,
-      title: item.title,
-      topic: item.topic,
-      prompt: item.question.prompt,
-      options,
-      correctOption,
-      explanation: item.question.explanation,
-      audioUrl: `${AUDIO_PUBLIC_PATH}/${filename}`,
-      audioText: item.lines.map(([, text]) => text).join(' '),
-      tags: ['listening', item.level],
-      status: 'published',
-      createdAt: now,
-      updatedAt: now,
-    },
-  }
-})
+    documents.push({
+      id: `${set.id}-q${order + 1}`,
+      data: {
+        contentType: 'listening',
+        skill: 'listening',
+        level: set.level,
+        title: set.title,
+        topic: recording.topic,
+        prompt: question.prompt,
+        options,
+        correctOption,
+        explanation: question.explanation,
+        audioUrl: `${AUDIO_PUBLIC_PATH}/${filename}`,
+        audioText: transcriptOf(recording),
+        listeningSetId: set.id,
+        listeningSetTitle: set.title,
+        listeningSetOrder: order,
+        listeningSetSize: set.questions.length,
+        tags: ['listening', set.level, set.id],
+        status: 'published',
+        createdAt: now,
+        updatedAt: now,
+      },
+    })
+  })
+}
 
 const existing = await db.collection('questionBank').where('contentType', '==', 'listening').get()
 const authoredIds = new Set(documents.map((document) => document.id))
@@ -116,6 +129,12 @@ const perLevel = documents.reduce((counts, document) => {
 
 console.log(JSON.stringify({
   published: documents.length,
+  sets: LISTENING_SETS.map((set) => ({
+    id: set.id,
+    level: set.level,
+    audio: recordingOf(set).id,
+    questions: set.questions.length,
+  })),
   perLevel,
   archived: stale.map((doc) => doc.id),
 }, null, 2))

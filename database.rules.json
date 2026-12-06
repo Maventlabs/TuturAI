@@ -1,0 +1,47 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "challenge": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      "queue": {
+        "$uid": {
+          ".validate": "newData.hasChildren(['uid', 'name', 'level', 'mode', 'gameModel', 'mediaPreference', 'joinedAt']) && newData.child('uid').val() === $uid"
+        }
+      },
+      "matches": {
+        "$uid": {
+          ".validate": "newData.hasChildren(['roomId', 'at'])"
+        }
+      },
+      "rooms": {
+        "$roomId": {
+          ".validate": "newData.hasChildren(['id', 'mode', 'gameModel', 'mediaPreference', 'hostId', 'status', 'maxParticipants', 'createdAt', 'participants'])"
+        }
+      },
+      "codes": {
+        "$code": {
+          ".validate": "newData.isString()"
+        }
+      }
+    },
+    "challengeChat": {
+      "$roomId": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        "$messageId": {
+          ".write": "auth != null",
+          ".validate": "newData.hasChildren(['uid', 'name', 'body', 'at']) && newData.child('uid').val() === auth.uid && newData.child('body').isString() && newData.child('body').val().length <= 400"
+        }
+      }
+    },
+    "presence": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['uid', 'name', 'level', 'timestamp']) && newData.child('uid').val() === $uid"
+      }
+    }
+  }
+}

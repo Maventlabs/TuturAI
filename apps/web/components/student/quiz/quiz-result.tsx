@@ -35,7 +35,15 @@ function band(score: number) {
   return { label: 'Perlu latihan', note: 'Ulangi section ini dengan tempo lebih lambat.' }
 }
 
-function ReviewRow({ item, passageTitle }: { item: QuizReviewItem; passageTitle?: string }) {
+function ReviewRow({
+  item,
+  passageTitle,
+  showAudio,
+}: {
+  item: QuizReviewItem
+  passageTitle?: string
+  showAudio: boolean
+}) {
   return (
     <li className="py-4">
       <div className="flex items-start gap-2.5">
@@ -51,9 +59,13 @@ function ReviewRow({ item, passageTitle }: { item: QuizReviewItem; passageTitle?
           </p>
           <p className="mt-1.5 text-[13px] leading-relaxed text-foreground">{item.prompt}</p>
 
-          {item.audioUrl ? (
+          {showAudio && item.audioUrl ? (
             <div className="mt-2.5">
-              <QuizAudio key={item.questionId} src={item.audioUrl} title="Rekaman soal" />
+              <QuizAudio
+                key={item.listeningSetId ?? item.questionId}
+                src={item.audioUrl}
+                title={item.listeningSetTitle ?? 'Rekaman soal'}
+              />
             </div>
           ) : null}
 
@@ -114,6 +126,30 @@ export function QuizResult({
     return map
   }, [attempt.passages])
 
+  const review = useMemo(() => {
+    const items = result?.review ?? []
+    return items.filter((item) => {
+      if (filter === 'all') return true
+      if (filter === 'blank') return item.selectedOption === null
+      return item.selectedOption !== null && !item.isCorrect
+    })
+  }, [result, filter])
+
+  // One recording answers five questions, so the review plays it once per set
+  // instead of repeating the same audio under every question.
+  const audioAnchors = useMemo(() => {
+    const seen = new Set<string>()
+    const anchors = new Set<string>()
+    for (const item of review) {
+      if (!item.audioUrl) continue
+      const key = item.listeningSetId ?? item.questionId
+      if (seen.has(key)) continue
+      seen.add(key)
+      anchors.add(item.questionId)
+    }
+    return anchors
+  }, [review])
+
   if (!result) {
     return (
       <p className="border border-rule bg-card px-4 py-8 text-center text-[12px] text-muted-foreground">
@@ -121,12 +157,6 @@ export function QuizResult({
       </p>
     )
   }
-
-  const review = result.review.filter((item) => {
-    if (filter === 'all') return true
-    if (filter === 'blank') return item.selectedOption === null
-    return item.selectedOption !== null && !item.isCorrect
-  })
 
   const weakest = [...result.sections].sort((left, right) => left.score - right.score)[0]
   const strongest = [...result.sections].sort((left, right) => right.score - left.score)[0]
@@ -250,6 +280,7 @@ export function QuizResult({
                 key={item.questionId}
                 item={item}
                 passageTitle={item.passageId ? passageTitles.get(item.passageId) : undefined}
+                showAudio={audioAnchors.has(item.questionId)}
               />
             ))}
           </ol>

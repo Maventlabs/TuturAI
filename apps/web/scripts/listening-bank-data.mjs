@@ -869,3 +869,366 @@ export const LISTENING_LEVELS = ['beginner', 'intermediate', 'advanced']
 export function transcriptOf(item) {
   return item.lines.map(([, text]) => text).join(' ')
 }
+
+function recording(id) {
+  const item = LISTENING_BANK.find((entry) => entry.id === id)
+  if (!item) throw new Error(`Unknown listening recording: ${id}`)
+  return item
+}
+
+/**
+ * The published listening bank: two recordings per level, five questions per
+ * recording. One audio answers five questions, so a level is ten questions
+ * across two listens instead of ten separate one-question clips.
+ *
+ * Each set reuses one authored recording above and keeps its original question
+ * as question 1; the other four questions are written against the same script.
+ * Recordings that no set references stay authored for future sets but are not
+ * published.
+ */
+export const LISTENING_SETS = [
+  {
+    id: 'listening-beginner-set-01',
+    level: 'beginner',
+    title: 'Pengumuman perpustakaan',
+    audioId: 'listening-beginner-01',
+    questions: [
+      recording('listening-beginner-01').question,
+      {
+        prompt: 'Where should books be returned after the front desk closes?',
+        options: [
+          'At the front desk',
+          'In the drop box beside the main entrance',
+          'In the computer room on the first floor',
+          'At the study rooms on the second floor',
+        ],
+        correctOption: 1,
+        explanation:
+          'The announcement sends returns to the drop box beside the main entrance because the front desk closes after three thirty.',
+        evidence: 'please use the drop box beside the main entrance',
+      },
+      {
+        prompt: 'What time will the library open tomorrow?',
+        options: ['At eight in the morning', 'At nine in the morning', 'At ten in the morning', 'At four in the afternoon'],
+        correctOption: 1,
+        explanation:
+          'Tomorrow the library opens at the usual time, nine in the morning. Four o\u2019clock is today\u2019s early closing time.',
+        evidence: 'Tomorrow we will open at the usual time, nine in the morning.',
+      },
+      {
+        prompt: 'What should students with a group-room booking for this evening do?',
+        options: [
+          'Move the booking online',
+          'Speak to Mrs Patel before three o\u2019clock',
+          'Use the study rooms instead',
+          'Wait for a phone call tomorrow',
+        ],
+        correctOption: 1,
+        explanation:
+          'Students who booked a group room for the evening are asked to speak to Mrs Patel at the front desk before three o\u2019clock to move the booking to next week.',
+        evidence: 'should speak to Mrs Patel at the front desk before three o\u2019clock to move the booking to next week.',
+      },
+      {
+        prompt: 'When will the book sale take place?',
+        options: [
+          'Saturday from ten until two',
+          'Sunday from ten until two',
+          'Sunday from two until four',
+          'Saturday from nine until three',
+        ],
+        correctOption: 1,
+        explanation: 'The book sale planned for Saturday now takes place on Sunday, from ten until two.',
+        evidence: 'the book sale planned for Saturday will now take place on Sunday, from ten until two.',
+      },
+    ],
+  },
+  {
+    id: 'listening-beginner-set-02',
+    level: 'beginner',
+    title: 'Pengumuman terminal bus',
+    audioId: 'listening-beginner-05',
+    questions: [
+      recording('listening-beginner-05').question,
+      {
+        prompt: 'Why is the Manchester coach using a different platform?',
+        options: ['Repair work on the roof', 'A change of driver', 'Too many passengers', 'A broken ticket machine'],
+        correctOption: 0,
+        explanation: 'The announcement says the change from the usual platform three is because of repair work on the roof.',
+        evidence: 'This is a change from the usual platform three, because of repair work on the roof.',
+      },
+      {
+        prompt: 'Why will the coach leave five minutes late?',
+        options: [
+          'The driver arrived late',
+          'It is waiting for connecting passengers',
+          'The luggage hold is full',
+          'The platform is blocked',
+        ],
+        correctOption: 1,
+        explanation:
+          'The coach leaves at eleven fifteen instead of eleven ten because the driver is waiting for two connecting passengers from the airport bus.',
+        evidence: 'because the driver is waiting for two connecting passengers from the airport bus.',
+      },
+      {
+        prompt: 'Where should passengers for the twelve o\u2019clock Leeds service go?',
+        options: [
+          'Platform six',
+          'Platform three',
+          'Platform two, outside on the left of the main doors',
+          'The caf\u00e9 on the first floor',
+        ],
+        correctOption: 2,
+        explanation: 'The Leeds service leaves from platform two, which is outside, on the left of the main doors.',
+        evidence: 'Passengers for the twelve o\u2019clock service to Leeds should go to platform two, which is outside, on the left of the main doors.',
+      },
+      {
+        prompt: 'What can passengers use for food today?',
+        options: [
+          'The caf\u00e9 on the first floor',
+          'A small shop next to the ticket office',
+          'A caf\u00e9 on platform six',
+          'Nothing is open at the station',
+        ],
+        correctOption: 1,
+        explanation: 'The first-floor caf\u00e9 is closed today, but there is a small shop next to the ticket office.',
+        evidence: 'the caf\u00e9 on the first floor is closed today, but there is a small shop next to the ticket office.',
+      },
+    ],
+  },
+  {
+    id: 'listening-intermediate-set-01',
+    level: 'intermediate',
+    title: 'Konsultasi seminar kampus',
+    audioId: 'listening-intermediate-01',
+    questions: [
+      recording('listening-intermediate-01').question,
+      {
+        prompt: 'What is the problem with the Tuesday afternoon group?',
+        options: [
+          'It clashes with the statistics lab',
+          'It is nearly full',
+          'It is taught by a different lecturer',
+          'It focuses on qualitative methods',
+        ],
+        correctOption: 1,
+        explanation:
+          'The adviser says the Tuesday afternoon group is nearly full. The clash belongs to the morning group, and the qualitative focus belongs to the evening group.',
+        evidence: 'There\u2019s an afternoon group on Tuesdays, but it\u2019s nearly full',
+      },
+      {
+        prompt: 'Why does the adviser think the evening group suits the student less?',
+        options: [
+          'Its assessment is different',
+          'It focuses on qualitative methods',
+          'It is taught online',
+          'It meets at the same time as the lab',
+        ],
+        correctOption: 1,
+        explanation:
+          'The evening group focuses on qualitative methods, while the student\u2019s proposal is mostly quantitative. The assessment is the same for every group.',
+        evidence: 'the evening group has a stronger focus on qualitative methods, and your proposal is mostly quantitative.',
+      },
+      {
+        prompt: 'What does the adviser say about the assessment across the groups?',
+        options: [
+          'It depends on the lecturer',
+          'It is harder in the evening group',
+          'It is the same for everyone',
+          'It is marked by the lab tutor',
+        ],
+        correctOption: 2,
+        explanation: 'She says the lecturer does not matter for the assessment, which is the same for everyone.',
+        evidence: 'Not for the assessment, which is the same for everyone.',
+      },
+      {
+        prompt: 'What solution does the adviser prefer?',
+        options: [
+          'Joining the waiting list for Tuesday afternoon',
+          'Moving to the evening group',
+          'Moving the student to the lab\u2019s Thursday morning sitting',
+          'Taking the seminar next year',
+        ],
+        correctOption: 2,
+        explanation:
+          'She would rather move the student into the lab\u2019s second sitting on Thursday morning, which frees the morning seminar.',
+        evidence: 'I\u2019d rather move you into the lab\u2019s second sitting on Thursday morning.',
+      },
+    ],
+  },
+  {
+    id: 'listening-intermediate-set-02',
+    level: 'intermediate',
+    title: 'Mengubah tiket pesawat',
+    audioId: 'listening-intermediate-05',
+    questions: [
+      recording('listening-intermediate-05').question,
+      {
+        prompt: 'Why is the total charge only fifteen pounds?',
+        options: [
+          'The change fee is waived',
+          'The Sunday fare is twenty pounds cheaper',
+          'The customer has a discount code',
+          'The customer removes a checked bag',
+        ],
+        correctOption: 1,
+        explanation:
+          'The change fee is thirty-five pounds, but the Sunday fare is twenty pounds cheaper, so the difference is fifteen pounds.',
+        evidence: 'Sunday\u2019s flight is currently twenty pounds cheaper, so you\u2019d pay fifteen pounds in total.',
+      },
+      {
+        prompt: 'Which Sunday flight is available?',
+        options: [
+          'The morning flight',
+          'A flight at four in the afternoon',
+          'A flight at six in the evening',
+          'No flight is available',
+        ],
+        correctOption: 1,
+        explanation: 'The morning flight is full, but there is one at four in the afternoon, arriving at six local time.',
+        evidence: 'The morning flight is full, but there\u2019s one at four in the afternoon, arriving at six local time.',
+      },
+      {
+        prompt: 'What checked baggage is included?',
+        options: [
+          'Two bags of twenty-three kilos',
+          'One bag of twenty kilos',
+          'One bag of twenty-three kilos',
+          'No checked baggage',
+        ],
+        correctOption: 2,
+        explanation:
+          'The allowance stays one cabin bag and one checked bag of twenty-three kilos. A second checked bag costs forty pounds.',
+        evidence: 'one cabin bag and one checked bag of twenty-three kilos.',
+      },
+      {
+        prompt: 'When does the change become final?',
+        options: ['Immediately', 'Once payment clears', 'After the flight departs', 'Within twenty-four hours'],
+        correctOption: 1,
+        explanation:
+          'The agent says the change only becomes final once payment clears, and the confirmation arrives within an hour.',
+        evidence: 'the change only becomes final once payment clears.',
+      },
+    ],
+  },
+  {
+    id: 'listening-advanced-set-01',
+    level: 'advanced',
+    title: 'Kuliah pulau panas kota',
+    audioId: 'listening-advanced-01',
+    questions: [
+      recording('listening-advanced-01').question,
+      {
+        prompt: 'Which neighbourhoods recorded the highest death rates?',
+        options: [
+          'Those with the newest buildings',
+          'Those with more concrete, less tree cover and fewer working air conditioners',
+          'Those closest to the city centre',
+          'Those with the largest population',
+        ],
+        correctOption: 1,
+        explanation:
+          'She contrasts neighbourhoods with more concrete, less tree cover and fewer working air conditioners with wealthier districts a few kilometres away.',
+        evidence: 'Neighbourhoods with more concrete, less tree cover and fewer working air conditioners recorded death rates several times higher',
+      },
+      {
+        prompt: 'What does the lecturer say the heatwave revealed?',
+        options: [
+          'That weather forecasts were unreliable',
+          'Which residents a city had left exposed',
+          'That air conditioning is unnecessary',
+          'That wealthier districts were unprepared',
+        ],
+        correctOption: 1,
+        explanation:
+          'She argues the heatwave did not simply reveal a weather event but revealed which residents a city had left exposed.',
+        evidence: 'It revealed which residents a city had left exposed.',
+      },
+      {
+        prompt: 'How does she reframe reflective roofs and street trees?',
+        options: [
+          'As purely environmental measures',
+          'As public-health infrastructure',
+          'As temporary emergency measures',
+          'As private property improvements',
+        ],
+        correctOption: 1,
+        explanation:
+          'She says they are often presented as environmental measures, when in practice they are also public-health infrastructure.',
+        evidence: 'they are also public-health infrastructure.',
+      },
+      {
+        prompt: 'How does she answer the objection that such interventions are expensive?',
+        options: [
+          'By comparing construction prices',
+          'By counting emergency admissions during extreme events',
+          'By dismissing the objection as political',
+          'By proposing higher taxes',
+        ],
+        correctOption: 1,
+        explanation:
+          'She accepts the cost per degree of cooling, then says the arithmetic changes if you count emergency admissions during the next extreme event.',
+        evidence: 'If you count emergency admissions during the next extreme event, the arithmetic changes considerably.',
+      },
+    ],
+  },
+  {
+    id: 'listening-advanced-set-02',
+    level: 'advanced',
+    title: 'Umpan balik investor',
+    audioId: 'listening-advanced-07',
+    questions: [
+      recording('listening-advanced-07').question,
+      {
+        prompt: 'What is her main concern about the company\u2019s growth?',
+        options: [
+          'It is too slow to attract funding',
+          'It comes almost entirely from one channel that is getting more expensive',
+          'It depends on a market that does not exist',
+          'It cannot be measured',
+        ],
+        correctOption: 1,
+        explanation:
+          'She says growth comes almost entirely from one channel, and that channel is getting more expensive every quarter.',
+        evidence: 'your growth comes almost entirely from one channel, and that channel is getting more expensive every quarter.',
+      },
+      {
+        prompt: 'What is the company\u2019s ninety-day retention?',
+        options: ['Under twenty per cent', 'About forty per cent', 'Over fifty per cent', 'Exactly twenty per cent'],
+        correctOption: 0,
+        explanation:
+          'She states that retention at ninety days is under twenty per cent, and asks for above forty per cent before the next conversation.',
+        evidence: 'Your retention at ninety days is under twenty per cent.',
+      },
+      {
+        prompt: 'What does she suggest about the audience?',
+        options: [
+          'Expand it to reach more users',
+          'Narrow it to a smaller cohort that stays',
+          'Target only enterprise customers',
+          'Stop all marketing spending',
+        ],
+        correctOption: 1,
+        explanation:
+          'She would rather see a small cohort that stays than a large one that leaves, so she tells the team to narrow the audience.',
+        evidence: 'Then narrow it. I would rather see a small cohort that stays than a large one that leaves.',
+      },
+      {
+        prompt: 'What target does she set for the next conversation?',
+        options: [
+          'Retention above twenty per cent in three months',
+          'Retention above forty per cent in six months',
+          'Doubling acquisition within a year',
+          'A new funding round',
+        ],
+        correctOption: 1,
+        explanation:
+          'She asks them to come back in six months with retention above forty per cent, which would make the conversation about scale easier.',
+        evidence: 'If you come back in six months with retention above forty per cent',
+      },
+    ],
+  },
+]
+
+export function recordingOf(set) {
+  return recording(set.audioId)
+}

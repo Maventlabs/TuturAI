@@ -61,6 +61,24 @@ export function QuizRunner({
     [questions],
   )
 
+  // One recording answers five questions, so the player is keyed by the set and
+  // the label tells the student which question range that recording covers.
+  const listeningSets = useMemo(() => {
+    const order: string[] = []
+    const ranges = new Map<string, { first: number; last: number }>()
+    questions.forEach((question, index) => {
+      const setId = question.listeningSetId
+      if (!setId) return
+      const range = ranges.get(setId)
+      if (range) range.last = index + 1
+      else {
+        order.push(setId)
+        ranges.set(setId, { first: index + 1, last: index + 1 })
+      }
+    })
+    return { order, ranges }
+  }, [questions])
+
   if (!current) {
     return (
       <p className="border border-rule bg-card px-4 py-8 text-center text-[12px] text-muted-foreground">
@@ -172,7 +190,22 @@ export function QuizRunner({
 
               {current.audioUrl ? (
                 <div className="mt-4">
-                  <QuizAudio key={current.id} src={current.audioUrl} title={`Rekaman ${cursor + 1}`} />
+                  <QuizAudio
+                    key={current.listeningSetId ?? current.id}
+                    src={current.audioUrl}
+                    title={
+                      current.listeningSetId
+                        ? `Rekaman ${listeningSets.order.indexOf(current.listeningSetId) + 1} · ${current.listeningSetSize ?? 5} soal`
+                        : `Rekaman ${cursor + 1}`
+                    }
+                  />
+                  {current.listeningSetId ? (
+                    <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                      Satu rekaman untuk soal {listeningSets.ranges.get(current.listeningSetId)?.first ?? cursor + 1}
+                      {'–'}
+                      {listeningSets.ranges.get(current.listeningSetId)?.last ?? cursor + 1}
+                    </p>
+                  ) : null}
                 </div>
               ) : null}
 
@@ -243,6 +276,7 @@ export function QuizRunner({
                 <div key={group.section}>
                   <p className="mb-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
                     {QUIZ_SECTION_LABELS[group.section as QuizSectionId]}
+                    {group.section === 'listening' ? ' · 2 rekaman' : ''}
                   </p>
                   <div className="grid grid-cols-5 gap-1.5">
                     {group.items.map(({ question, index }) => {

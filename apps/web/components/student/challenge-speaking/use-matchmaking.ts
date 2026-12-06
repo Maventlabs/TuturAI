@@ -1,139 +1,349 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { demoPartners, pickDemoMission } from './demo-data'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  cancelMatchmaking,
+  createPrivateRoom,
+  enqueueForMatch,
+  joinPrivateRoom,
+  leaveRoom,
+  listenForMatch,
+  listenToRoom,
+  listenToRoomMessages,
+  runMatchTransaction,
+  sendRoomMessage,
+  watchRoomPresence,
+  type RoomMessage,
+} from '@/lib/challenge-speaking'
+import type { ChallengeRoom } from '@/lib/challenge-speaking-match'
+import { pickMissionForRoom } from './missions'
 import {
   SESSION_LIMIT_SECONDS,
-  type ChatMessage,
   type GameModel,
   type MatchMode,
   type MediaPreference,
-  type Mission,
-  type Participant,
   type Phase,
 } from './types'
 
 interface UseMatchmakingOptions {
-  studentName: string
-  studentLevel: number
+  student: { uid: string; name: string; level: number }
+  enabled: boolean
 }
 
-function generateCode() {
-  return Math.random().toString(36).slice(2, 8).toUpperCase()
-}
+const MATCH_POLL_MS = 1200
+const MAX_SILENT_FAILURES = 3
 
-export function useMatchmaking({ studentName, studentLevel }: UseMatchmakingOptions) {
+export function useMatchmaking({ student, enabled }: UseMatchmakingOptions) {
+  const [phase, setPhase] = useState<Phase>('lobby')
   const [gameModel, setGameModel] = useState<GameModel>('instruction')
   const [matchMode, setMatchMode] = useState<MatchMode>('1v1')
   const [mediaPreference, setMediaPreference] = useState<MediaPreference>('video')
-  const [phase, setPhase] = useState<Phase>('lobby')
-  const [partners, setPartners] = useState<Participant[]>([])
-  const [mission, setMission] = useState<Mission | null>(null)
+  const [roomId, setRoomId] = useState<string | null>(null)
+  const [room, setRoom] = useState<ChallengeRoom | null>(null)
+  const [messages, setMessages] = useState<RoomMessage[]>([])
+  const [privateCode, setPrivateCode] = useState<string | null>(null)
   const [searchSeconds, setSearchSeconds] = useState(0)
   const [sessionSeconds, setSessionSeconds] = useState(SESSION_LIMIT_SECONDS)
-  const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [roomCode, setRoomCode] = useState<string | null>(null)
-  const [endedAt, setEndedAt] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
-  const timers = useRef<number[]>([])
+  const phaseRef = useRef<Phase>('lobby')
+  const roomIdRef = useRef<string | null>(null)
+  const pollRef = useRef<number | null>(null)
+  const matchUnsubRef = useRef<(() => void) | null>(null)
+  const roomUnsubRef = useRef<(() => void) | null>(null)
+  const chatUnsubRef = useRef<(() => void) | null>(null)
+  const failureCountRef = useRef(0)
   const sessionRef = useRef(SESSION_LIMIT_SECONDS)
-  const clearTimers = useCallback(() => {
-    timers.current.forEach((id) => window.clearTimeout(id))
-    timers.current = []
+
+  const setPhaseSafe = useCallback((next: Phase) => {
+    phaseRef.current = next
+    setPhase(next)
   }, [])
 
-  const applySessionSeconds = useCallback((value: number) => {
-    sessionRef.current = value
-    setSessionSeconds(value)
+  const stopPolling = useCallback(() => {
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current)
+      pollRef.current = null
+    }
   }, [])
 
-  useEffect(() => clearTimers, [clearTimers])
+  const stopMatchListener = useCallback(() => {
+    matchUnsubRef.current?.()
+    matchUnsubRef.current = null
+  }, [])
+
+  const stopRoomListeners = useCallback(() => {
+    roomUnsubRef.current?.()
+    roomUnsubRef.current = null
+    chatUnsubRef.current?.()
+    chatUnsubRef.current = null
+  }, [])
 
   const resetSession = useCallback(() => {
-    clearTimers()
-    setPartners([])
-    setMission(null)
+    roomIdRef.current = null
+    failureCountRef.current = 0
+    sessionRef.current = SESSION_LIMIT_SECONDS
+    setRoomId(null)
+    setRoom(null)
     setMessages([])
-    setRoomCode(null)
-    setEndedAt(null)
+    setPrivateCode(null)
     setSearchSeconds(0)
-    applySessionSeconds(SESSION_LIMIT_SECONDS)
-  }, [applySessionSeconds, clearTimers])
+    setSessionSeconds(SESSION_LIMIT_SECONDS)
+    setError(null)
+  }, [])
 
-  const endSession = useCallback(() => {
-    clearTimers()
-    setEndedAt(Date.now())
-    setPhase('ended')
-  }, [clearTimers])
+  const attachRoom = useCallback(
+    (id: string) => {
+      if (roomIdRef.current === id) return
+      roomIdRef.current = id
+      sessionRef.current = SESSION_LIMIT_SECONDS
+      setSessionSeconds(SESSION_LIMIT_SECONDS)
+      setRoomId(id)
+      setPhaseSafe('connecting')
+      stopPolling()
+      stopMatchListener()
+      stopRoomListeners()
 
-  const startSearch = useCallback(() => {
-    resetSession()
-    setPhase('searching')
+      void watchRoomPresence(id, student.uid).catch(() => {})
 
-    if (matchMode === 'private') {
-      setRoomCode(generateCode())
+      roomUnsubRef.current = listenToRoom(id, (nextRoom) => {
+        if (phaseRef.current === 'ended') return
+        setRoom(nextRoom)
+
+        if (!nextRoom) {
+          setPhaseSafe('partner-left')
+          return
+        }
+
+        const participantCount = Object.keys(nextRoom.participants ?? {}).length
+        if (participantCount >= 2) {
+          setPhaseSafe('active')
+          return
+        }
+        setPhaseSafe(nextRoom.mode === 'private' ? 'connecting' : 'partner-left')
+      })
+
+      chatUnsubRef.current = listenToRoomMessages(id, setMessages)
+    },
+    [setPhaseSafe, stopMatchListener, stopPolling, stopRoomListeners, student.uid],
+  )
+
+  const tryMatch = useCallback(async () => {
+    if (!student.uid) return
+    try {
+      const id = await runMatchTransaction(student.uid)
+      failureCountRef.current = 0
+      if (id) attachRoom(id)
+    } catch (transactionError) {
+      failureCountRef.current += 1
+      if (failureCountRef.current >= MAX_SILENT_FAILURES) {
+        stopPolling()
+        setError(
+          'Tidak bisa menghubungi server matchmaking. Periksa koneksi internet lalu coba lagi.',
+        )
+        setPhaseSafe('lobby')
+        void cancelMatchmaking(student.uid).catch(() => {})
+        console.error('[challenge-speaking] matchmaking transaction failed', transactionError)
+      }
+    }
+  }, [attachRoom, setPhaseSafe, stopPolling, student.uid])
+
+  const startSearch = useCallback(async () => {
+    if (!enabled) {
+      setError('Setujui aturan ruang video terlebih dahulu.')
+      return
+    }
+    if (!student.uid) {
+      setError('Sesi login tidak ditemukan. Muat ulang halaman lalu masuk kembali.')
       return
     }
 
-    const found = demoPartners(studentLevel, matchMode)
-    const matchTimer = window.setTimeout(() => {
-      setPartners(found)
-      setPhase('connecting')
-      const connectTimer = window.setTimeout(() => {
-        if (gameModel === 'instruction') {
-          setMission(pickDemoMission(Date.now()))
-          setPhase('mission')
-          return
-        }
-        applySessionSeconds(SESSION_LIMIT_SECONDS)
-        setPhase('active')
-      }, 1800)
-      timers.current.push(connectTimer)
-    }, 3600)
-    timers.current.push(matchTimer)
-  }, [applySessionSeconds, gameModel, matchMode, resetSession, studentLevel])
+    stopPolling()
+    stopMatchListener()
+    stopRoomListeners()
+    resetSession()
+    setBusy(true)
+    setPhaseSafe('searching')
+
+    try {
+      if (matchMode === 'private') {
+        const created = await createPrivateRoom({
+          uid: student.uid,
+          name: student.name,
+          level: student.level,
+          gameModel,
+          mediaPreference,
+        })
+        setPrivateCode(created.code)
+        attachRoom(created.roomId)
+        return
+      }
+
+      await enqueueForMatch({
+        uid: student.uid,
+        name: student.name,
+        level: student.level,
+        mode: matchMode,
+        gameModel,
+        mediaPreference,
+      })
+
+      matchUnsubRef.current = listenForMatch(student.uid, (id) => {
+        if (id) attachRoom(id)
+      })
+      pollRef.current = window.setInterval(() => {
+        void tryMatch()
+      }, MATCH_POLL_MS)
+      void tryMatch()
+    } catch (searchError) {
+      console.error('[challenge-speaking] start search failed', searchError)
+      setError('Gagal memulai pencarian partner. Periksa koneksi lalu coba lagi.')
+      setPhaseSafe('lobby')
+    } finally {
+      setBusy(false)
+    }
+  }, [
+    attachRoom,
+    enabled,
+    gameModel,
+    matchMode,
+    mediaPreference,
+    resetSession,
+    setPhaseSafe,
+    stopMatchListener,
+    stopPolling,
+    stopRoomListeners,
+    student.level,
+    student.name,
+    student.uid,
+    tryMatch,
+  ])
+
+  const cancelSearch = useCallback(async () => {
+    const id = roomIdRef.current
+    stopPolling()
+    stopMatchListener()
+    stopRoomListeners()
+    if (student.uid) {
+      if (id) await leaveRoom(id, student.uid).catch(() => {})
+      else await cancelMatchmaking(student.uid).catch(() => {})
+    }
+    resetSession()
+    setPhaseSafe('lobby')
+  }, [
+    resetSession,
+    setPhaseSafe,
+    stopMatchListener,
+    stopPolling,
+    stopRoomListeners,
+    student.uid,
+  ])
 
   const joinWithCode = useCallback(
-    (code: string) => {
+    async (code: string) => {
+      if (!enabled) {
+        setError('Setujui aturan ruang video terlebih dahulu.')
+        return
+      }
+      if (!student.uid) {
+        setError('Sesi login tidak ditemukan. Muat ulang halaman lalu masuk kembali.')
+        return
+      }
+
+      stopPolling()
+      stopMatchListener()
+      stopRoomListeners()
       resetSession()
-      setMatchMode('private')
-      setRoomCode(code)
-      setPhase('searching')
+      setBusy(true)
+      setPhaseSafe('searching')
+
+      try {
+        const result = await joinPrivateRoom(code, {
+          uid: student.uid,
+          name: student.name,
+          level: student.level,
+        })
+        if ('error' in result) {
+          setError(result.error)
+          setPhaseSafe('lobby')
+          return
+        }
+        setMatchMode('private')
+        setPrivateCode(code.trim().toUpperCase())
+        attachRoom(result.roomId)
+      } catch (joinError) {
+        console.error('[challenge-speaking] join private room failed', joinError)
+        setError('Gagal bergabung ke room. Periksa kode lalu coba lagi.')
+        setPhaseSafe('lobby')
+      } finally {
+        setBusy(false)
+      }
     },
-    [resetSession],
+    [
+      attachRoom,
+      enabled,
+      resetSession,
+      setPhaseSafe,
+      stopMatchListener,
+      stopPolling,
+      stopRoomListeners,
+      student.level,
+      student.name,
+      student.uid,
+    ],
   )
 
-  const cancelSearch = useCallback(() => {
-    resetSession()
-    setPhase('lobby')
-  }, [resetSession])
+  const leaveSession = useCallback(async () => {
+    const id = roomIdRef.current
+    stopPolling()
+    stopMatchListener()
+    stopRoomListeners()
 
-  const startSession = useCallback(() => {
-    applySessionSeconds(SESSION_LIMIT_SECONDS)
-    setPhase('active')
-  }, [applySessionSeconds])
+    if (student.uid) {
+      if (id) await leaveRoom(id, student.uid).catch(() => {})
+      else await cancelMatchmaking(student.uid).catch(() => {})
+    }
 
-  const returnToLobby = useCallback(() => {
+    roomIdRef.current = null
+    setRoomId(null)
+    setRoom(null)
+    setMessages([])
+    setPhaseSafe('ended')
+  }, [setPhaseSafe, stopMatchListener, stopPolling, stopRoomListeners, student.uid])
+
+  const returnToLobby = useCallback(async () => {
+    const id = roomIdRef.current
+    stopPolling()
+    stopMatchListener()
+    stopRoomListeners()
+    if (id && student.uid) await leaveRoom(id, student.uid).catch(() => {})
     resetSession()
-    setPhase('lobby')
-  }, [resetSession])
+    setPhaseSafe('lobby')
+  }, [
+    resetSession,
+    setPhaseSafe,
+    stopMatchListener,
+    stopPolling,
+    stopRoomListeners,
+    student.uid,
+  ])
 
   const sendMessage = useCallback(
-    (body: string) => {
+    async (body: string) => {
+      const id = roomIdRef.current
       const text = body.trim()
-      if (!text) return
-      setMessages((previous) => [
-        ...previous,
-        {
-          id: `msg-${Date.now()}-${previous.length}`,
-          author: 'me',
-          authorName: studentName,
-          body: text,
-          at: Date.now(),
-        },
-      ])
+      if (!id || !text) return
+      await sendRoomMessage(id, {
+        uid: student.uid,
+        name: student.name,
+        body: text.slice(0, 400),
+        at: Date.now(),
+      }).catch((sendError) => {
+        console.error('[challenge-speaking] send message failed', sendError)
+      })
     },
-    [studentName],
+    [student.name, student.uid],
   )
 
   useEffect(() => {
@@ -146,96 +356,65 @@ export function useMatchmaking({ studentName, studentLevel }: UseMatchmakingOpti
     if (phase !== 'active') return
     const tick = window.setInterval(() => {
       const next = Math.max(0, sessionRef.current - 1)
-      applySessionSeconds(next)
-      if (next === 0) endSession()
+      sessionRef.current = next
+      setSessionSeconds(next)
+      if (next === 0) void leaveSession()
     }, 1000)
     return () => window.clearInterval(tick)
-  }, [applySessionSeconds, endSession, phase])
+  }, [leaveSession, phase])
 
-  const previewState = useCallback(
-    (target: Phase) => {
-      clearTimers()
-      const found = demoPartners(studentLevel, matchMode)
-      const demoMission = pickDemoMission(0)
-      const activeMission = gameModel === 'instruction' ? demoMission : null
+  useEffect(() => {
+    return () => {
+      stopPolling()
+      stopMatchListener()
+      stopRoomListeners()
+    }
+  }, [stopMatchListener, stopPolling, stopRoomListeners])
 
-      resetSession()
+  const effectiveGameModel = room?.gameModel ?? gameModel
+  const effectiveMatchMode = room?.mode ?? matchMode
+  const effectiveMedia = room?.mediaPreference ?? mediaPreference
 
-      if (target === 'lobby') {
-        setPhase('lobby')
-        return
-      }
-      if (target === 'searching') {
-        setSearchSeconds(9)
-        setPhase('searching')
-        return
-      }
-      if (target === 'connecting') {
-        setPartners(found)
-        setPhase('connecting')
-        return
-      }
-      if (target === 'mission') {
-        setPartners(found)
-        setMission(demoMission)
-        setPhase('mission')
-        return
-      }
-      if (target === 'active') {
-        setPartners(found)
-        setMission(activeMission)
-        applySessionSeconds(212)
-        setPhase('active')
-        return
-      }
-      if (target === 'reconnecting') {
-        setPartners(found)
-        setMission(activeMission)
-        applySessionSeconds(180)
-        setPhase('reconnecting')
-        return
-      }
-      if (target === 'partner-left') {
-        setPartners(found)
-        setMission(activeMission)
-        applySessionSeconds(150)
-        setPhase('partner-left')
-        return
-      }
-
-      setPartners(found)
-      setMission(activeMission)
-      applySessionSeconds(120)
-      setEndedAt(Date.now())
-      setPhase('ended')
-    },
-    [applySessionSeconds, clearTimers, gameModel, matchMode, resetSession, studentLevel],
+  const mission = useMemo(
+    () => (roomId && effectiveGameModel === 'instruction' ? pickMissionForRoom(roomId) : null),
+    [effectiveGameModel, roomId],
   )
 
+  const partners = useMemo(() => {
+    if (!room) return []
+    return Object.values(room.participants ?? {}).filter(
+      (participant) => participant.uid !== student.uid,
+    )
+  }, [room, student.uid])
+
   return {
+    phase,
     gameModel,
     setGameModel,
     matchMode,
     setMatchMode,
     mediaPreference,
     setMediaPreference,
-    phase,
+    effectiveGameModel,
+    effectiveMatchMode,
+    effectiveMedia,
+    roomId,
+    room,
     partners,
     mission,
+    messages,
+    privateCode,
     searchSeconds,
     sessionSeconds,
     sessionElapsed: SESSION_LIMIT_SECONDS - sessionSeconds,
-    messages,
-    roomCode,
-    endedAt,
+    error,
+    busy,
     startSearch,
-    joinWithCode,
     cancelSearch,
-    startSession,
-    endSession,
+    joinWithCode,
+    leaveSession,
     returnToLobby,
     sendMessage,
-    previewState,
   }
 }
 

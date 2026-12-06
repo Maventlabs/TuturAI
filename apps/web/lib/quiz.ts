@@ -1,6 +1,8 @@
 import { FieldValue, Timestamp, type DocumentData } from 'firebase-admin/firestore'
 import {
   QUIZ_DURATION_MS,
+  QUIZ_LISTENING_SET_COUNT,
+  QUIZ_QUESTIONS_PER_LISTENING_SET,
   QUIZ_QUESTIONS_PER_PASSAGE,
   QUIZ_QUESTIONS_PER_SECTION,
   QUIZ_READING_PASSAGE_COUNT,
@@ -93,6 +95,10 @@ function toQuestionView(id: string, section: QuizSectionId, data: DocumentData |
     passageId: typeof data.passageId === 'string' ? data.passageId : undefined,
     audioUrl: typeof data.audioUrl === 'string' ? data.audioUrl : undefined,
     questionType: typeof data.questionType === 'string' ? data.questionType : undefined,
+    listeningSetId: typeof data.listeningSetId === 'string' ? data.listeningSetId : undefined,
+    listeningSetTitle: typeof data.listeningSetTitle === 'string' ? data.listeningSetTitle : undefined,
+    listeningSetOrder: Number.isInteger(data.listeningSetOrder) ? (data.listeningSetOrder as number) : undefined,
+    listeningSetSize: Number.isInteger(data.listeningSetSize) ? (data.listeningSetSize as number) : undefined,
   }
 }
 
@@ -115,8 +121,39 @@ export interface QuizSelection {
 }
 
 /**
+ * Draws whole listening recordings instead of loose questions: the section is
+ * two recordings of five questions, so one audio always answers five questions.
+ * A bank that has not been re-seeded yet carries no set ids, so the caller falls
+ * back to the legacy per-question draw.
+ */
+function pickListeningSets(bank: Map<string, DocumentData>, level: QuestionLevel) {
+  const bySet = new Map<string, Array<[string, DocumentData]>>()
+
+  for (const entry of bank.entries()) {
+    const [, data] = entry
+    if (data.contentType !== 'listening' || data.level !== level) continue
+    if (typeof data.listeningSetId !== 'string') continue
+    const entries = bySet.get(data.listeningSetId) ?? []
+    entries.push(entry)
+    bySet.set(data.listeningSetId, entries)
+  }
+
+  const complete = [...bySet.values()]
+    .map((entries) =>
+      [...entries].sort(
+        ([, left], [, right]) => (left.listeningSetOrder ?? 0) - (right.listeningSetOrder ?? 0),
+      ),
+    )
+    .filter((entries) => entries.length === QUIZ_QUESTIONS_PER_LISTENING_SET)
+
+  return shuffle(complete)
+    .slice(0, QUIZ_LISTENING_SET_COUNT)
+    .flat()
+}
+
+/**
  * Draws one exam for a level: two reading passages with five questions each,
- * ten listening items from the recorded audio bank, and ten general items.
+ * two listening recordings with five questions each, and ten general items.
  *
  * The published bank is read in one bounded window and filtered in memory, the
  * same way the rest of the question bank is read, so no composite index is
@@ -163,8 +200,11 @@ export async function selectQuizQuestions(level: QuestionLevel): Promise<QuizSel
     return picked
   }
 
-  const listening = pickSection('listening')
-    .map(([id, data]) => toQuestionView(id, 'listening', data))
+  const listeningSetItems = pickListeningSets(bank, level)
+  const listening = (listeningSetItems.length === QUIZ_QUESTIONS_PER_SECTION
+    ? listeningSetItems
+    : pickSection('listening')
+  ).map(([id, data]) => toQuestionView(id, 'listening', data))
   const general = pickSection('general')
     .map(([id, data]) => toQuestionView(id, 'general', data))
 
@@ -226,6 +266,10 @@ function gradeAttempt(input: {
       explanation: typeof data.explanation === 'string' ? data.explanation : '',
       passageId: typeof data.passageId === 'string' ? data.passageId : undefined,
       audioUrl: typeof data.audioUrl === 'string' ? data.audioUrl : undefined,
+      listeningSetId: typeof data.listeningSetId === 'string' ? data.listeningSetId : undefined,
+      listeningSetTitle: typeof data.listeningSetTitle === 'string' ? data.listeningSetTitle : undefined,
+      listeningSetOrder: Number.isInteger(data.listeningSetOrder) ? (data.listeningSetOrder as number) : undefined,
+      listeningSetSize: Number.isInteger(data.listeningSetSize) ? (data.listeningSetSize as number) : undefined,
     })
   }
 

@@ -1,142 +1,193 @@
 'use client'
 
-import { useState, useRef, useCallback, useEffect } from 'react'
-import { Room, RoomEvent, Track, RemoteParticipant, LocalParticipant } from 'livekit-client'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Room,
+  RoomEvent,
+  Track,
+  type LocalVideoTrack,
+  type RemoteAudioTrack,
+  type RemoteVideoTrack,
+} from 'livekit-client'
 
-export interface LiveKitState {
-  connected: boolean
-  connecting: boolean
-  error: string | null
-  participants: Map<string, RemoteParticipant>
-  localParticipant: LocalParticipant | null
-  isMuted: boolean
-  isCameraOff: boolean
+export type LiveKitStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'error'
+
+export interface RemotePeer {
+  identity: string
+  name: string
+  videoTrack: RemoteVideoTrack | null
+  audioTrack: RemoteAudioTrack | null
+  micEnabled: boolean
+  cameraEnabled: boolean
+  speaking: boolean
 }
 
+export interface ConnectOptions {
+  url: string
+  token: string
+  mic: boolean
+  camera: boolean
+}
+
+const SYNC_EVENTS = [
+  RoomEvent.Connected,
+  RoomEvent.Disconnected,
+  RoomEvent.Reconnecting,
+  RoomEvent.Reconnected,
+  RoomEvent.ParticipantConnected,
+  RoomEvent.ParticipantDisconnected,
+  RoomEvent.TrackSubscribed,
+  RoomEvent.TrackUnsubscribed,
+  RoomEvent.TrackMuted,
+  RoomEvent.TrackUnmuted,
+  RoomEvent.LocalTrackPublished,
+  RoomEvent.LocalTrackUnpublished,
+  RoomEvent.ActiveSpeakersChanged,
+  RoomEvent.ConnectionStateChanged,
+] as const
+
 export function useLiveKit() {
-  const [state, setState] = useState<LiveKitState>({
-    connected: false,
-    connecting: false,
-    error: null,
-    participants: new Map(),
-    localParticipant: null,
-    isMuted: false,
-    isCameraOff: false,
-  })
-  // The room is mirrored into state so consumers can read it during render;
-  // the ref stays the source of truth for imperative calls in callbacks.
-  const [room, setRoom] = useState<Room | null>(null)
+  const [status, setStatus] = useState<LiveKitStatus>('idle')
+  const [error, setError] = useState<string | null>(null)
+  const [peers, setPeers] = useState<RemotePeer[]>([])
+  const [localVideoTrack, setLocalVideoTrack] = useState<LocalVideoTrack | null>(null)
+  const [micEnabled, setMicEnabledState] = useState(false)
+  const [cameraEnabled, setCameraEnabledState] = useState(false)
+
   const roomRef = useRef<Room | null>(null)
 
-  const connect = useCallback(async (token: string, url: string, roomName: string) => {
-    setState((s) => ({ ...s, connecting: true, error: null }))
-
-    try {
-      const room = new Room({
-        adaptiveStream: true,
-        dynacast: true,
-      })
-
-      room.on(RoomEvent.Connected, () => {
-        setState((s) => ({
-          ...s,
-          connected: true,
-          connecting: false,
-          localParticipant: room.localParticipant,
-        }))
-      })
-
-      room.on(RoomEvent.Disconnected, () => {
-        setState((s) => ({
-          ...s,
-          connected: false,
-          connecting: false,
-          participants: new Map(),
-          localParticipant: null,
-        }))
-      })
-
-      room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
-        setState((s) => {
-          const newParticipants = new Map(s.participants)
-          newParticipants.set(participant.identity, participant)
-          return { ...s, participants: newParticipants }
-        })
-      })
-
-      room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
-        setState((s) => {
-          const newParticipants = new Map(s.participants)
-          newParticipants.delete(participant.identity)
-          return { ...s, participants: newParticipants }
-        })
-      })
-
-      room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
-        // Track will be rendered via React refs
-        setState((s) => ({ ...s, participants: new Map(s.participants) }))
-      })
-
-      await room.connect(url, token)
-      roomRef.current = room
-      setRoom(room)
-
-      // Enable camera and mic by default
-      await room.localParticipant.enableCameraAndMicrophone()
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to connect to room'
-      setState((s) => ({ ...s, connecting: false, error: message }))
+  const sync = useCallback(() => {
+    const room = roomRef.current
+    if (!room) {
+      setPeers([])
+      setLocalVideoTrack(null)
+      return
     }
+
+    const nextPeers: RemotePeer[] = []
+    room.remoteParticipants.forEach((participant) => {
+      const cameraPublication = participant.getTrackPublication(Track.Source.Camera)
+      const micPublication = participant.getTrackPublication(Track.Source.Microphone)
+      nextPeers.push({
+        identity: participant.identity,
+        name: participant.name || participant.identity,
+        videoTrack: (cameraPublication?.videoTrack as RemoteVideoTrack | undefined) ?? null,
+        audioTrack: (micPublication?.audioTrack as RemoteAudioTrack | undefined) ?? null,
+        micEnabled: Boolean(micPublication) && !micPublication?.isMuted,
+        cameraEnabled: Boolean(cameraPublication?.videoTrack) && !cameraPublication?.isMuted,
+        speaking: participant.isSpeaking,
+      })
+    })
+
+    setPeers(nextPeers)
+    setLocalVideoTrack(room.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack ?? null)
+    setMicEnabledState(room.localParticipant.isMicrophoneEnabled)
+    setCameraEnabledState(room.localParticipant.isCameraEnabled)
   }, [])
 
   const disconnect = useCallback(async () => {
-    if (roomRef.current) {
-      await roomRef.current.disconnect()
-      roomRef.current = null
+    const room = roomRef.current
+    roomRef.current = null
+    if (room) {
+      await room.disconnect().catch(() => {})
     }
-    setRoom(null)
-    setState({
-      connected: false,
-      connecting: false,
-      error: null,
-      participants: new Map(),
-      localParticipant: null,
-      isMuted: false,
-      isCameraOff: false,
-    })
+    setStatus('idle')
+    setPeers([])
+    setLocalVideoTrack(null)
+    setMicEnabledState(false)
+    setCameraEnabledState(false)
   }, [])
 
-  const toggleMute = useCallback(async () => {
-    if (roomRef.current?.localParticipant) {
-      const enabled = roomRef.current.localParticipant.isMicrophoneEnabled
-      await roomRef.current.localParticipant.setMicrophoneEnabled(!enabled)
-      setState((s) => ({ ...s, isMuted: enabled }))
-    }
-  }, [])
+  const connect = useCallback(
+    async ({ url, token, mic, camera }: ConnectOptions) => {
+      await disconnect()
+      setStatus('connecting')
+      setError(null)
 
-  const toggleCamera = useCallback(async () => {
-    if (roomRef.current?.localParticipant) {
-      const enabled = roomRef.current.localParticipant.isCameraEnabled
-      await roomRef.current.localParticipant.setCameraEnabled(!enabled)
-      setState((s) => ({ ...s, isCameraOff: enabled }))
-    }
-  }, [])
+      const room = new Room({ adaptiveStream: true, dynacast: true })
+      roomRef.current = room
+
+      for (const event of SYNC_EVENTS) {
+        room.on(event, sync)
+      }
+
+      room.on(RoomEvent.Reconnecting, () => setStatus('reconnecting'))
+      room.on(RoomEvent.Reconnected, () => setStatus('connected'))
+      room.on(RoomEvent.Disconnected, () => {
+        setStatus((current) => (current === 'error' ? current : 'disconnected'))
+        sync()
+      })
+      room.on(RoomEvent.MediaDevicesError, (mediaError: Error) => {
+        setError(mediaError.message || 'Perangkat kamera atau mikrofon tidak dapat diakses.')
+      })
+
+      try {
+        await room.connect(url, token)
+        setStatus('connected')
+
+        if (mic) {
+          await room.localParticipant.setMicrophoneEnabled(true).catch(() => {})
+        }
+        if (camera) {
+          await room.localParticipant.setCameraEnabled(true).catch(() => {})
+        }
+        sync()
+      } catch (connectError) {
+        const message =
+          connectError instanceof Error ? connectError.message : 'Gagal terhubung ke room.'
+        setError(message)
+        setStatus('error')
+        roomRef.current = null
+        await room.disconnect().catch(() => {})
+      }
+    },
+    [disconnect, sync],
+  )
+
+  const setMicEnabled = useCallback(
+    async (enabled: boolean) => {
+      const room = roomRef.current
+      if (!room) return
+      await room.localParticipant.setMicrophoneEnabled(enabled).catch(() => {})
+      sync()
+    },
+    [sync],
+  )
+
+  const setCameraEnabled = useCallback(
+    async (enabled: boolean) => {
+      const room = roomRef.current
+      if (!room) return
+      await room.localParticipant.setCameraEnabled(enabled).catch(() => {})
+      sync()
+    },
+    [sync],
+  )
 
   useEffect(() => {
     return () => {
-      if (roomRef.current) {
-        roomRef.current.disconnect()
-        roomRef.current = null
-      }
+      const room = roomRef.current
+      roomRef.current = null
+      if (room) void room.disconnect().catch(() => {})
     }
   }, [])
 
   return {
-    ...state,
+    status,
+    error,
+    peers,
+    localVideoTrack,
+    micEnabled,
+    cameraEnabled,
     connect,
     disconnect,
-    toggleMute,
-    toggleCamera,
-    room,
+    setMicEnabled,
+    setCameraEnabled,
   }
 }

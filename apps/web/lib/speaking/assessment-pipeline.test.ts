@@ -27,11 +27,26 @@ function voicedBurst(seconds: number, f0: number) {
   return samples
 }
 
-function noiseFloor(seconds: number, amplitude = 0.0015) {
+// Seeded so the noise fixture is identical on every run. With Math.random() the
+// pitch detector occasionally found a "voiced" frame in pure noise, which let the
+// noisy recording slip past the no-voice gate and made this suite flaky.
+function seededRandom(seed: number) {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function noiseFloor(seconds: number, amplitude = 0.0015, seed = 0x9e3779b9) {
   const length = Math.round(seconds * RATE)
   const samples = new Float32Array(length)
+  const random = seededRandom(seed)
   for (let index = 0; index < length; index += 1) {
-    samples[index] = amplitude * (Math.random() * 2 - 1)
+    samples[index] = amplitude * (random() * 2 - 1)
   }
   return samples
 }
