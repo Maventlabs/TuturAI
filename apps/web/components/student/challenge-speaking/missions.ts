@@ -1,17 +1,12 @@
-import type { MatchMode, Mission, Participant } from './types'
+import type { Mission } from './types'
 
-/**
- * Pass A ships the interface only. These missions and partners exist so the
- * lobby, mission card, and room states can be reviewed before the real-time
- * matchmaking service is wired in Pass B. Every surface that renders them is
- * labelled as a preview.
- */
-export const DEMO_MISSIONS: Mission[] = [
+export const MISSIONS: Mission[] = [
   {
     type: 'Role-play',
     title: 'Borrowing a Book at the Library',
     topic: 'You need a book for a school project, but the only copy is already borrowed.',
-    objective: 'Ask for help politely, explain your project, and agree on a solution with the librarian.',
+    objective:
+      'Ask for help politely, explain your project, and agree on a solution with the librarian.',
     instructions: [
       'You are the student. Greet the librarian and explain what you need.',
       'Describe your project in two sentences.',
@@ -51,7 +46,7 @@ export const DEMO_MISSIONS: Mission[] = [
     instructions: [
       'Choose a side: agree or disagree.',
       'Present your first argument.',
-      'Repeat your partner’s main point in your own words.',
+      "Repeat your partner's main point in your own words.",
       'Answer it with one counter-argument.',
     ],
     talkingPoints: [
@@ -77,7 +72,8 @@ export const DEMO_MISSIONS: Mission[] = [
   {
     type: 'Pemecahan masalah',
     title: 'The Lost Field Trip',
-    topic: 'Your group is separated from the class during a field trip and your phone battery is dead.',
+    topic:
+      'Your group is separated from the class during a field trip and your phone battery is dead.',
     objective: 'Agree on a safe plan in three steps.',
     instructions: [
       'Describe the situation in one sentence.',
@@ -94,7 +90,7 @@ export const DEMO_MISSIONS: Mission[] = [
     objective: 'Ask at least four questions and answer in full sentences.',
     instructions: [
       'Start with a simple question about hobbies.',
-      'Answer your partner’s question in a full sentence.',
+      "Answer your partner's question in a full sentence.",
       'Ask one follow-up question.',
       'Find one thing you both enjoy.',
     ],
@@ -102,18 +98,18 @@ export const DEMO_MISSIONS: Mission[] = [
   },
 ]
 
-export function pickDemoMission(seed: number): Mission {
-  return DEMO_MISSIONS[Math.abs(seed) % DEMO_MISSIONS.length]
+function hashString(value: string) {
+  let hash = 0
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) | 0
+  }
+  return Math.abs(hash)
 }
 
-const DEMO_NAMES = ['Rani Kusuma', 'Bagas Pratama', 'Salsabila Rahma']
-
-export function demoPartners(level: number, mode: MatchMode): Participant[] {
-  const count = mode === 'group' ? 2 : 1
-  return DEMO_NAMES.slice(0, count).map((name, index) => ({
-    uid: `demo-partner-${index}`,
-    name,
-    level: Math.max(1, level + (index === 0 ? 1 : -1)),
-    isDemo: true,
-  }))
+/**
+ * Both participants derive the mission from the shared room id, so they always
+ * see the same task without an extra round-trip.
+ */
+export function pickMissionForRoom(roomId: string): Mission {
+  return MISSIONS[hashString(roomId) % MISSIONS.length]
 }

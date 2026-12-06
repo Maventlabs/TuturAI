@@ -13,7 +13,7 @@ const LEVEL_LABEL: Record<QuestionLevel, string> = {
 
 const SECTIONS = [
   { label: 'Reading Comprehension', count: 10, note: '2 teks, 5 soal per teks' },
-  { label: 'Listening Comprehension', count: 10, note: '10 rekaman audio' },
+  { label: 'Listening Comprehension', count: 10, note: '2 rekaman, 5 soal per rekaman' },
   { label: 'General Questions', count: 10, note: 'Grammar, vocabulary, ungkapan' },
 ]
 

@@ -34,7 +34,7 @@ const LEVELS: LevelOption[] = [
 
 const COMPOSITION = [
   { section: 'Reading Comprehension', detail: '2 teks · 3–4 paragraf per teks', count: 10 },
-  { section: 'Listening Comprehension', detail: '10 rekaman dari bank audio', count: 10 },
+  { section: 'Listening Comprehension', detail: '2 rekaman · 5 soal per rekaman', count: 10 },
   { section: 'General Questions', detail: 'Grammar, vocabulary, ungkapan', count: 10 },
 ]
 

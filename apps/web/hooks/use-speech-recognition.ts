@@ -76,6 +76,12 @@ export interface UseSpeechRecognition {
   status: SpeechRecognitionStatus
   /** Interim text while speaking, for live feedback. */
   interimTranscript: string
+  /**
+   * Final text accumulated so far. Readable before `onend` fires, so a caller
+   * that stops the microphone and the recognizer together can send the text
+   * without waiting for the recognition to settle.
+   */
+  finalTranscriptRef: { current: string }
   start: () => boolean
   stop: () => void
   reset: () => void
@@ -95,6 +101,7 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const finalPartsRef = useRef<string[]>([])
+  const finalTranscriptRef = useRef('')
   const startedAtRef = useRef(0)
   const stopRequestedRef = useRef(false)
 
@@ -117,6 +124,7 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
     setErrorMessage(null)
     setInterimTranscript('')
     finalPartsRef.current = []
+    finalTranscriptRef.current = ''
     stopRequestedRef.current = false
     startedAtRef.current = Date.now()
 
@@ -135,6 +143,7 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
         if (result.isFinal) finalPartsRef.current.push(alternative.transcript.trim())
         else interim += alternative.transcript
       }
+      finalTranscriptRef.current = finalPartsRef.current.join(' ').replace(/\s+/g, ' ').trim()
       setInterimTranscript(interim)
     }
 
@@ -189,6 +198,7 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
     recognitionRef.current = null
     stopRequestedRef.current = false
     finalPartsRef.current = []
+    finalTranscriptRef.current = ''
     startedAtRef.current = 0
     setStatus(Ctor ? 'idle' : 'unsupported')
     setInterimTranscript('')
@@ -196,5 +206,5 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
     setErrorMessage(null)
   }, [Ctor])
 
-  return { supported, status, interimTranscript, start, stop, reset, result, errorMessage }
+  return { supported, status, interimTranscript, finalTranscriptRef, start, stop, reset, result, errorMessage }
 }

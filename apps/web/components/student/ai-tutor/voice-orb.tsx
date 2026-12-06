@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { cn } from '@/lib/utils'
 
 export type OrbState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
@@ -13,27 +13,42 @@ interface VoiceOrbProps {
    * the animation frame so the orb never re-renders React at 60fps.
    */
   getLevel?: () => number
+  /**
+   * Optional per-band energy, low to high frequency, for the mouth bars. When
+   * omitted the bars fall back to the single overall level.
+   */
+  getBands?: () => number[]
   className?: string
 }
 
 const CX = 120
 const CY = 116
-const BODY_W = 148
-const BODY_H = 120
-const BODY_R = 34
-const FACE_W = 108
-const FACE_H = 82
-const FACE_R = 26
+const BODY_W = 164
+const BODY_H = 132
+const BODY_R = 36
+const FACE_W = 120
+const FACE_H = 90
+const FACE_R = 28
 
-const BAR_X = [-18, -9, 0, 9, 18]
-const BAR_REST = [8, 15, 22, 15, 8]
+const BAR_X = [-20, -10, 0, 10, 20]
+const BAR_REST = [9, 17, 24, 17, 9]
 const BAR_SHAPE = [0.5, 0.8, 1, 0.8, 0.5]
-const BAR_BOTTOM = CY + 30
+const BAR_BOTTOM = CY + 34
 
-const EYE_X = [-22, 22]
-const EYE_Y = CY - 20
-const EYE_W = 11
-const EYE_H = 22
+const BAND_COUNT = BAR_X.length
+const SILENT_BANDS = new Array(BAND_COUNT).fill(0)
+
+const EYE_X = [-24, 24]
+const EYE_Y = CY - 22
+const EYE_W = 12
+const EYE_H = 24
+
+/**
+ * A solid plate sits behind the mark, offset down, so the orb reads as resting
+ * on the stage. It replaces the blurred halo: depth from a hard edge, not glow.
+ */
+const PLATE_OFFSET = 6
+const PLATE_FILL = 'color-mix(in oklab, var(--primary) 30%, black)'
 
 /**
  * A rounded square whose corners and edges breathe independently, so the mark
@@ -93,18 +108,28 @@ function tailPaths() {
 }
 
 const clamp01 = (value: number) => (value < 0 ? 0 : value > 1 ? 1 : value)
+const clampSigned = (value: number) => (value < -1 ? -1 : value > 1 ? 1 : value)
 
-export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
-  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+/**
+ * Raw analyser levels sit low for normal speech (mic frequency average ~0.2,
+ * playback RMS ~0.3), which barely moved the orb. Gate the noise floor, then
+ * lift with a compressive curve so quiet syllables still register and loud
+ * ones reach full travel.
+ */
+const NOISE_FLOOR = 0.04
+const shapeLevel = (value: number) => {
+  const gated = clamp01((value - NOISE_FLOOR) / (1 - NOISE_FLOOR))
+  return clamp01(Math.pow(gated, 0.6) * 1.3)
+}
+
+export function VoiceOrb({ state, getLevel, getBands, className }: VoiceOrbProps) {
   const bodyRef = useRef<SVGPathElement>(null)
-  const glowRef = useRef<SVGPathElement>(null)
-  const clipRef = useRef<SVGPathElement>(null)
+  const plateRef = useRef<SVGPathElement>(null)
+  const plateGroupRef = useRef<SVGGElement>(null)
   const faceRef = useRef<SVGPathElement>(null)
   const rootRef = useRef<SVGGElement>(null)
-  const haloRef = useRef<SVGCircleElement>(null)
   const eyeRefs = useRef<Array<SVGRectElement | null>>([])
   const barRefs = useRef<Array<SVGRectElement | null>>([])
-  const rippleRefs = useRef<Array<SVGCircleElement | null>>([])
 
   const levelRef = useRef(getLevel)
   useEffect(() => {
@@ -112,31 +137,60 @@ export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
   }, [getLevel])
   const smoothRef = useRef(0)
 
+  const bandsRef = useRef(getBands)
+  useEffect(() => {
+    bandsRef.current = getBands
+  }, [getBands])
+  const smoothBandsRef = useRef<number[]>(new Array(BAND_COUNT).fill(0))
+
+  // Where the pointer is, -1..1 on each axis, and the eased value the frame
+  // loop actually draws. The eyes and the whole mark lean toward it.
+  const gazeTargetRef = useRef({ x: 0, y: 0 })
+  const gazeRef = useRef({ x: 0, y: 0 })
+  const pressTargetRef = useRef(0)
+  const pressRef = useRef(0)
+
   const tails = tailPaths()
   const active = state === 'listening' || state === 'speaking'
 
   useEffect(() => {
+    const release = () => {
+      pressTargetRef.current = 0
+    }
+    window.addEventListener('pointerup', release)
+    window.addEventListener('pointercancel', release)
+    return () => {
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('pointercancel', release)
+    }
+  }, [])
+
+  useEffect(() => {
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-    const paint = (energy: number, t: number, blink: number) => {
-      const breath = Math.sin(t * 1.15) * 0.5 + 0.5
-      const float = Math.sin(t * 0.9) * 2.2
-      const scale = 1 + breath * 0.012 + energy * 0.05
-      const tilt = Math.sin(t * 0.55) * 1.5
+    const paint = (energy: number, t: number, blink: number, bands: number[]) => {
+      const breath = Math.sin(t * 1.1) * 0.5 + 0.5
+      const float = Math.sin(t * 0.8) * 1.6
+      const gaze = gazeRef.current
+      const press = pressRef.current
 
-      const amp = 0.05 + energy * 0.16
+      const scale = 1 + breath * 0.008 + energy * 0.055
+      const scaleX = scale * (1 + press * 0.035)
+      const scaleY = scale * (1 - press * 0.045)
+      const tilt = Math.sin(t * 0.5) * 1.1 + Math.sin(t * 2.6) * energy * 0.4 + gaze.x * 2.2
+
+      const amp = 0.03 + energy * 0.11
       const wobble = [
-        1 + Math.sin(t * 1.7) * amp,
-        1 + Math.sin(t * 1.7 + 1.6) * amp,
-        1 + Math.sin(t * 1.7 + 3.1) * amp,
-        1 + Math.sin(t * 1.7 + 4.7) * amp,
+        1 + Math.sin(t * 1.6) * amp,
+        1 + Math.sin(t * 1.6 + 1.6) * amp,
+        1 + Math.sin(t * 1.6 + 3.1) * amp,
+        1 + Math.sin(t * 1.6 + 4.7) * amp,
       ]
-      const bulge = 1.6 + energy * 3.4 + Math.sin(t * 1.3) * 0.7
+      const bulge = 1.1 + energy * 3.2 + Math.sin(t * 1.2) * 0.5
 
       const body = roundedSquare(CX, CY, BODY_W, BODY_H, BODY_R, wobble, bulge)
       bodyRef.current?.setAttribute('d', body)
-      glowRef.current?.setAttribute('d', body)
-      clipRef.current?.setAttribute('d', body)
+      plateRef.current?.setAttribute('d', body)
       faceRef.current?.setAttribute(
         'd',
         roundedSquare(
@@ -150,44 +204,30 @@ export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
         ),
       )
 
+      plateGroupRef.current?.setAttribute('transform', `translate(0 ${PLATE_OFFSET + energy * 3})`)
+
       rootRef.current?.setAttribute(
         'transform',
-        `translate(${CX} ${CY + float}) scale(${scale}) rotate(${tilt}) translate(${-CX} ${-CY})`,
+        `translate(${CX + gaze.x * 3} ${CY + float + gaze.y * 3}) scale(${scaleX} ${scaleY}) rotate(${tilt}) translate(${-CX} ${-CY})`,
       )
 
-      haloRef.current?.setAttribute('r', String(94 + energy * 26 + breath * 4))
-      haloRef.current?.setAttribute('opacity', String(0.14 + energy * 0.3))
-      glowRef.current?.setAttribute('opacity', String(0.18 + energy * 0.4))
-
-      rippleRefs.current.forEach((ripple, index) => {
-        if (!ripple) return
-        if (state === 'thinking') {
-          const phase = (t * 0.34 + index * 0.5) % 1
-          ripple.setAttribute('r', String(80 + phase * 38))
-          ripple.setAttribute('opacity', String((1 - phase) * 0.24))
-          return
-        }
-        const phase = (t * 0.5 + index * 0.5) % 1
-        ripple.setAttribute('r', String(72 + phase * 44))
-        ripple.setAttribute(
-          'opacity',
-          state === 'speaking' ? String((1 - phase) * (0.1 + energy * 0.22)) : '0',
-        )
-      })
-
-      const eyeHeight = EYE_H * (1 - blink * 0.92)
-      for (const eye of eyeRefs.current) {
-        if (!eye) continue
+      const eyeHeight = EYE_H * (1 - blink * 0.92) * (1 + energy * 0.08)
+      eyeRefs.current.forEach((eye, index) => {
+        if (!eye) return
         eye.setAttribute('height', String(eyeHeight))
-        eye.setAttribute('y', String(EYE_Y - eyeHeight / 2))
-      }
+        eye.setAttribute('x', String(CX + EYE_X[index] - EYE_W / 2 + gaze.x * 4))
+        eye.setAttribute('y', String(EYE_Y - eyeHeight / 2 + gaze.y * 3))
+      })
 
       barRefs.current.forEach((bar, index) => {
         if (!bar) return
-        const phase = Math.sin(t * 3.4 - index * 0.7) * 0.5 + 0.5
-        const idle = state === 'idle' ? phase * 2.5 : 0
-        const thinking = state === 'thinking' ? phase * 13 : 0
-        const audio = energy * 28 * BAR_SHAPE[index]
+        const phase = Math.sin(t * 3.2 - index * 0.7) * 0.5 + 0.5
+        const idle = state === 'idle' ? phase * 1.8 : 0
+        const thinking = state === 'thinking' ? phase * 8 : 0
+        // Mostly the bar's own band, with a little overall energy so a quiet
+        // high band still breathes instead of freezing.
+        const band = (bands[index] ?? energy) * 0.88 + energy * 0.12
+        const audio = band * 26 * BAR_SHAPE[index] * (0.85 + phase * 0.3)
         const height = BAR_REST[index] + idle + thinking + audio
         bar.setAttribute('height', String(height))
         bar.setAttribute('y', String(BAR_BOTTOM - height))
@@ -195,7 +235,7 @@ export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
     }
 
     if (reduceMotion) {
-      paint(0, 0, 0)
+      paint(0, 0, 0, SILENT_BANDS)
       return
     }
 
@@ -205,11 +245,44 @@ export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
 
     const frame = (now: number) => {
       const t = now / 1000
-      const raw = active ? clamp01(levelRef.current?.() ?? 0) : 0
+      const raw = active ? shapeLevel(levelRef.current?.() ?? 0) : 0
       const smooth = smoothRef.current
-      smoothRef.current = smooth + (raw - smooth) * (raw > smooth ? 0.4 : 0.09)
+      smoothRef.current = smooth + (raw - smooth) * (raw > smooth ? 0.5 : 0.1)
 
-      const energy = state === 'thinking' ? 0.34 + Math.sin(t * 2.2) * 0.1 : smoothRef.current
+      const energy = state === 'thinking' ? 0.3 + Math.sin(t * 2.2) * 0.08 : smoothRef.current
+
+      const rawBands = active ? bandsRef.current?.() : null
+      const bands = smoothBandsRef.current
+      if (rawBands && rawBands.length > 0) {
+        // Raw band magnitudes sit in a narrow 0.6..0.95 window, so comparing
+        // each band to the loudest one and expanding around the mean is what
+        // makes the bars swing independently instead of all tracking volume.
+        let peak = 0
+        for (let index = 0; index < BAND_COUNT; index += 1) {
+          peak = Math.max(peak, rawBands[index] ?? 0)
+        }
+        const safePeak = peak > 0.001 ? peak : 1
+        let relativeSum = 0
+        for (let index = 0; index < BAND_COUNT; index += 1) {
+          relativeSum += (rawBands[index] ?? 0) / safePeak
+        }
+        const mean = relativeSum / BAND_COUNT
+        const loudness = clamp01(energy * 1.7)
+        for (let index = 0; index < BAND_COUNT; index += 1) {
+          const relative = (rawBands[index] ?? 0) / safePeak
+          const target = clamp01(0.5 + (relative - mean) * 2.2) * loudness
+          const current = bands[index]
+          bands[index] = current + (target - current) * (target > current ? 0.6 : 0.16)
+        }
+      } else {
+        bands.fill(energy)
+      }
+
+      const gaze = gazeRef.current
+      const gazeTarget = gazeTargetRef.current
+      gaze.x += (gazeTarget.x - gaze.x) * 0.12
+      gaze.y += (gazeTarget.y - gaze.y) * 0.12
+      pressRef.current += (pressTargetRef.current - pressRef.current) * 0.22
 
       if (now > blinkAt) {
         blinkStart = now
@@ -218,7 +291,7 @@ export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
       const blinkPhase = (now - blinkStart) / 170
       const blink = blinkPhase >= 0 && blinkPhase <= 1 ? Math.sin(blinkPhase * Math.PI) : 0
 
-      paint(energy, t, blink)
+      paint(energy, t, blink, bands)
       raf = requestAnimationFrame(frame)
     }
 
@@ -226,81 +299,52 @@ export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
     return () => cancelAnimationFrame(raf)
   }, [state, active])
 
+  const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0) return
+    gazeTargetRef.current = {
+      x: clampSigned(((event.clientX - rect.left) / rect.width) * 2 - 1),
+      y: clampSigned(((event.clientY - rect.top) / rect.height) * 2 - 1),
+    }
+  }
+
+  const handlePointerDown = () => {
+    pressTargetRef.current = 1
+  }
+
+  const handlePointerUp = (event: ReactPointerEvent<SVGSVGElement>) => {
+    pressTargetRef.current = 0
+    // A lifted finger leaves no pointer to look at, so the gaze returns home.
+    if (event.pointerType !== 'mouse') gazeTargetRef.current = { x: 0, y: 0 }
+  }
+
+  const handlePointerLeave = () => {
+    pressTargetRef.current = 0
+    gazeTargetRef.current = { x: 0, y: 0 }
+  }
+
   return (
     <svg
       viewBox="0 0 240 240"
       role="presentation"
       aria-hidden="true"
+      onPointerMove={handlePointerMove}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={handlePointerLeave}
+      onPointerCancel={handlePointerLeave}
       className={cn('h-full w-full overflow-visible', state === 'error' && 'opacity-60 saturate-50', className)}
     >
-      <defs>
-        <radialGradient id={`${uid}-body`} cx="0.34" cy="0.22" r="0.92">
-          <stop offset="0%" stopColor="color-mix(in oklab, var(--primary) 58%, white)" />
-          <stop offset="42%" stopColor="var(--primary)" />
-          <stop offset="100%" stopColor="color-mix(in oklab, var(--primary) 68%, black)" />
-        </radialGradient>
-
-        <radialGradient id={`${uid}-halo`}>
-          <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.5" />
-          <stop offset="60%" stopColor="var(--primary)" stopOpacity="0.12" />
-          <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
-        </radialGradient>
-
-        <radialGradient id={`${uid}-shadow`}>
-          <stop offset="0%" stopColor="black" stopOpacity="0.18" />
-          <stop offset="100%" stopColor="black" stopOpacity="0" />
-        </radialGradient>
-
-        <linearGradient id={`${uid}-rim`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="white" stopOpacity="0.55" />
-          <stop offset="55%" stopColor="white" stopOpacity="0" />
-          <stop offset="100%" stopColor="white" stopOpacity="0.22" />
-        </linearGradient>
-
-        <filter id={`${uid}-soft`} x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="7" />
-        </filter>
-
-        <filter id={`${uid}-glow`} x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="12" />
-        </filter>
-
-        <clipPath id={`${uid}-clip`}>
-          <path ref={clipRef} />
-        </clipPath>
-      </defs>
-
-      <circle ref={haloRef} cx={CX} cy={CY} r="96" fill={`url(#${uid}-halo)`} opacity="0.16" />
-
-      {[0, 1].map((index) => (
-        <circle
-          key={index}
-          ref={(node) => {
-            rippleRefs.current[index] = node
-          }}
-          cx={CX}
-          cy={CY}
-          r="72"
-          fill="none"
-          stroke="var(--primary)"
-          strokeWidth="1.5"
-          opacity="0"
-        />
-      ))}
-
-      <ellipse cx={CX} cy={CY + 80} rx="60" ry="11" fill={`url(#${uid}-shadow)`} />
-
       <g ref={rootRef}>
-        <path ref={glowRef} fill="var(--primary)" opacity="0.2" filter={`url(#${uid}-glow)`} />
-
-        <path d={tails.top} fill={`url(#${uid}-body)`} />
-        <path d={tails.bottom} fill={`url(#${uid}-body)`} />
-        <path ref={bodyRef} fill={`url(#${uid}-body)`} />
-
-        <g clipPath={`url(#${uid}-clip)`}>
-          <ellipse cx={CX} cy={CY + 74} rx="96" ry="44" fill="black" opacity="0.22" filter={`url(#${uid}-soft)`} />
-          <ellipse cx={CX - 30} cy={CY - 40} rx="42" ry="26" fill="white" opacity="0.3" filter={`url(#${uid}-soft)`} />
+        <g ref={plateGroupRef} transform={`translate(0 ${PLATE_OFFSET})`}>
+          <path d={tails.top} fill={PLATE_FILL} />
+          <path d={tails.bottom} fill={PLATE_FILL} />
+          <path ref={plateRef} fill={PLATE_FILL} />
         </g>
+
+        <path d={tails.top} fill="var(--primary)" />
+        <path d={tails.bottom} fill="var(--primary)" />
+        <path ref={bodyRef} fill="var(--primary)" />
 
         <path ref={faceRef} fill="var(--card)" />
 
@@ -337,7 +381,8 @@ export function VoiceOrb({ state, getLevel, className }: VoiceOrbProps) {
         <path
           d={roundedSquare(CX, CY, BODY_W, BODY_H, BODY_R, [1, 1, 1, 1], 0)}
           fill="none"
-          stroke={`url(#${uid}-rim)`}
+          stroke="var(--primary-foreground)"
+          strokeOpacity="0.16"
           strokeWidth="1.5"
         />
       </g>

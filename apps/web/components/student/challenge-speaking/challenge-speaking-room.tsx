@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Info, Loader2, RotateCw, Users, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, Loader2, RotateCw, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -11,20 +11,21 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { useLiveKit } from '@/hooks/use-livekit'
 import { usePresence } from '@/hooks/use-presence'
+import { isChallengeRealtimeEnabled } from '@/lib/challenge-speaking'
+import type { ChallengeConsentState } from '@/lib/challenge-speaking-consent'
 import { cn } from '@/lib/utils'
-import { CallControls } from './call-controls'
+import { ConsentGate } from './consent-gate'
 import { DeviceSettingsDialog } from './device-settings-dialog'
 import { formatClock, initialsOf } from './format'
 import { MatchmakingSettings, PrimaryAction } from './matchmaking-settings'
-import { FreePlayPanel, MissionDialog, MissionPanel } from './mission-card'
-import { EmptySlotTile, ParticipantTile, TextModeNotice } from './participant-tile'
 import { ReportDialog } from './report-dialog'
-import { RoomChat } from './room-chat'
+import { SessionStage } from './session-stage'
 import { SessionSummary } from './session-summary'
 import { useLocalMedia } from './use-local-media'
 import { useMatchmaking } from './use-matchmaking'
-import { GAME_MODEL_LABEL, MATCH_MODE_LABEL, type Phase, type TileState } from './types'
+import { GAME_MODEL_LABEL, MATCH_MODE_LABEL, type Phase } from './types'
 
 interface ChallengeSpeakingRoomProps {
   student: {
@@ -32,39 +33,25 @@ interface ChallengeSpeakingRoomProps {
     name: string
     level: number
   }
+  initialConsent: ChallengeConsentState
 }
-
-const SESSION_PHASES: Phase[] = ['connecting', 'mission', 'active', 'reconnecting', 'partner-left']
 
 const PHASE_LABEL: Record<Phase, string> = {
   lobby: 'Siap',
   searching: 'Mencari partner',
-  connecting: 'Menghubungkan',
-  mission: 'Misi sesi',
+  connecting: 'Menunggu partner',
   active: 'Sesi aktif',
-  reconnecting: 'Menyambung ulang',
   'partner-left': 'Partner keluar',
   ended: 'Sesi selesai',
 }
-
-const PREVIEW_OPTIONS: Array<{ value: Phase; label: string }> = [
-  { value: 'lobby', label: 'Lobby' },
-  { value: 'searching', label: 'Mencari' },
-  { value: 'connecting', label: 'Menghubungkan' },
-  { value: 'mission', label: 'Misi' },
-  { value: 'active', label: 'Sesi aktif' },
-  { value: 'reconnecting', label: 'Menyambung ulang' },
-  { value: 'partner-left', label: 'Partner keluar' },
-  { value: 'ended', label: 'Sesi selesai' },
-]
 
 function StatusChip({ phase, sessionSeconds }: { phase: Phase; sessionSeconds: number }) {
   const tone =
     phase === 'active'
       ? 'bg-success/10 text-success ring-success/25'
-      : phase === 'searching' || phase === 'connecting' || phase === 'mission'
+      : phase === 'searching' || phase === 'connecting'
         ? 'bg-primary/10 text-primary-deep ring-primary/25'
-        : phase === 'reconnecting' || phase === 'partner-left'
+        : phase === 'partner-left'
           ? 'bg-warning/10 text-warning ring-warning/25'
           : 'bg-secondary text-muted-foreground ring-rule'
 
@@ -85,181 +72,222 @@ function StatusChip({ phase, sessionSeconds }: { phase: Phase; sessionSeconds: n
 function MetaChip({ label, value }: { label: string; value: string }) {
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full bg-card px-2.5 py-1 ring-1 ring-foreground/10">
-      <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">{label}</span>
+      <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
+        {label}
+      </span>
       <span className="font-mono text-[10px] tabular-nums text-foreground">{value}</span>
     </span>
   )
 }
 
-function SessionStatusPanel({
-  tone,
-  title,
-  detail,
-  children,
-}: {
-  tone: 'info' | 'warning'
-  title: string
-  detail: string
-  children?: React.ReactNode
-}) {
-  return (
-    <div
-      className={cn(
-        'flex flex-col gap-2 rounded-2xl p-3 ring-1 sm:flex-row sm:items-center sm:justify-between',
-        tone === 'warning' ? 'bg-warning/10 ring-warning/25' : 'bg-card ring-foreground/10',
-      )}
-    >
-      <div className="flex items-start gap-2.5">
-        {tone === 'warning' ? (
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
-        ) : (
-          <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden />
-        )}
-        <div className="min-w-0">
-          <p className="font-heading text-[13px] font-bold tracking-tight text-foreground">{title}</p>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{detail}</p>
-        </div>
-      </div>
-      {children && <div className="flex shrink-0 flex-wrap gap-2">{children}</div>}
-    </div>
-  )
-}
-
-export function ChallengeSpeakingRoom({ student }: ChallengeSpeakingRoomProps) {
-  const media = useLocalMedia()
-  const matchmaking = useMatchmaking({ studentName: student.name, studentLevel: student.level })
-  const presenceEnabled = Boolean(process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL)
-  const presence = usePresence(
-    presenceEnabled && student.uid ? { uid: student.uid, name: student.name, level: student.level } : null,
-  )
-
+export function ChallengeSpeakingRoom({ student, initialConsent }: ChallengeSpeakingRoomProps) {
+  const [consent, setConsent] = useState<ChallengeConsentState>(initialConsent)
   const [devicesOpen, setDevicesOpen] = useState(false)
-  const [chatOpen, setChatOpen] = useState(false)
-  const [missionOpen, setMissionOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [joinCode, setJoinCode] = useState('')
   const [copied, setCopied] = useState(false)
+  const [mediaError, setMediaError] = useState<string | null>(null)
+
+  const media = useLocalMedia()
+  const matchmaking = useMatchmaking({ student, enabled: consent.accepted })
+  const presenceEnabled = isChallengeRealtimeEnabled()
+  const presence = usePresence(
+    presenceEnabled && student.uid
+      ? { uid: student.uid, name: student.name, level: student.level }
+      : null,
+  )
+
+  const {
+    status: livekitStatus,
+    error: livekitError,
+    peers,
+    localVideoTrack,
+    micEnabled,
+    cameraEnabled,
+    connect: connectLiveKit,
+    disconnect: disconnectLiveKit,
+    setMicEnabled,
+    setCameraEnabled,
+  } = useLiveKit()
 
   const {
     phase,
+    gameModel,
+    setGameModel,
+    matchMode,
+    setMatchMode,
+    mediaPreference,
+    setMediaPreference,
+    effectiveGameModel,
+    effectiveMatchMode,
+    roomId,
     partners,
     mission,
+    messages,
+    privateCode,
     searchSeconds,
     sessionSeconds,
     sessionElapsed,
-    messages,
-    roomCode,
-    gameModel,
-    matchMode,
-    mediaPreference,
+    error,
+    busy,
     startSearch,
-    joinWithCode,
     cancelSearch,
-    startSession,
-    endSession,
+    joinWithCode,
+    leaveSession,
     returnToLobby,
     sendMessage,
-    previewState,
   } = matchmaking
 
-  const inSession = SESSION_PHASES.includes(phase)
-  const showSettings = phase === 'lobby' || phase === 'searching'
-  const locked = phase !== 'lobby' && phase !== 'ended'
-  const partnerNames = partners.map((partner) => partner.name)
+  const connectedRoomRef = useRef<string | null>(null)
+  const stopLocalMedia = media.stopAll
 
-  const stopAllMedia = media.stopAll
+  const acceptConsent = useCallback(async () => {
+    const response = await fetch('/api/student/challenge-speaking/consent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ageConfirmed: true }),
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok) {
+      throw new Error(payload?.error?.message ?? 'Gagal menyimpan persetujuan. Coba lagi.')
+    }
+    setConsent({
+      accepted: true,
+      acceptedAt: payload?.data?.acceptedAt ?? new Date().toISOString(),
+      version: payload?.data?.version ?? null,
+    })
+  }, [])
 
   useEffect(() => {
-    if (phase === 'ended') stopAllMedia()
-  }, [phase, stopAllMedia])
+    if (!roomId) {
+      if (connectedRoomRef.current) {
+        connectedRoomRef.current = null
+        void disconnectLiveKit()
+      }
+      return
+    }
+    if (connectedRoomRef.current === roomId) return
+    connectedRoomRef.current = roomId
 
-  const missionDialogOpen = phase === 'mission' || (missionOpen && inSession)
+    if (mediaPreference === 'text') return
 
-  const remoteState: TileState = useMemo(() => {
-    if (phase === 'lobby') return 'waiting'
-    if (phase === 'searching') return matchMode === 'private' ? 'waiting' : 'searching'
-    if (phase === 'connecting') return 'connecting'
-    if (phase === 'reconnecting') return 'reconnecting'
-    if (phase === 'partner-left') return 'left'
-    if (phase === 'ended') return 'ended'
-    if (mediaPreference === 'text') return 'text'
-    if (mediaPreference === 'audio') return 'audio'
-    return 'live'
-  }, [matchMode, mediaPreference, phase])
+    // The lobby preview holds the camera; release it before LiveKit opens it.
+    stopLocalMedia()
 
-  const showPartners = inSession || phase === 'ended'
-  const emptySlots = matchMode === 'group' && inSession ? Math.max(0, 4 - 1 - partners.length) : 0
-  const tileCount = showPartners ? 1 + partners.length + emptySlots : 2
-  const isGroupGrid = matchMode === 'group' && inSession
-  const gridClass = isGroupGrid ? 'grid-cols-2' : tileCount <= 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
-  const tileClass = isGroupGrid ? 'aspect-[4/3] sm:aspect-video' : 'aspect-video'
+    const connect = async () => {
+      setMediaError(null)
+      const response = await fetch('/api/student/challenge-speaking/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomName: roomId }),
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(payload?.error?.message ?? 'Gagal menyiapkan koneksi video.')
+      }
+      await connectLiveKit({
+        url: payload.data.url,
+        token: payload.data.token,
+        mic: true,
+        camera: mediaPreference === 'video',
+      })
+    }
+
+    void connect().catch((connectError: unknown) => {
+      setMediaError(
+        connectError instanceof Error
+          ? connectError.message
+          : 'Gagal menyiapkan koneksi video. Kamu tetap bisa memakai obrolan.',
+      )
+    })
+  }, [connectLiveKit, disconnectLiveKit, mediaPreference, roomId, stopLocalMedia])
+
+  useEffect(() => {
+    if (phase === 'ended' || phase === 'lobby') {
+      stopLocalMedia()
+      void disconnectLiveKit()
+      connectedRoomRef.current = null
+    }
+  }, [disconnectLiveKit, phase, stopLocalMedia])
 
   const handleStart = () => {
     if (mediaPreference !== 'text' && !media.micOn) {
       void media.enableMic(media.micId ?? undefined)
     }
-    startSearch()
+    void startSearch()
   }
 
   const handleJoin = () => {
-    if (joinCode.length < 4) return
+    if (joinCode.trim().length < 4) return
     if (mediaPreference !== 'text' && !media.micOn) {
       void media.enableMic(media.micId ?? undefined)
     }
-    joinWithCode(joinCode)
+    void joinWithCode(joinCode)
   }
 
   const handleCopyCode = () => {
-    if (!roomCode) return
-    void navigator.clipboard?.writeText(roomCode)
+    if (!privateCode) return
+    void navigator.clipboard?.writeText(privateCode)
     setCopied(true)
     window.setTimeout(() => setCopied(false), 2000)
   }
 
   const handleLeave = () => {
     if (phase === 'searching') {
-      cancelSearch()
+      void cancelSearch()
       return
     }
-    if (inSession) {
-      setLeaveOpen(true)
-      return
-    }
-    returnToLobby()
+    setLeaveOpen(true)
   }
 
   const confirmLeave = () => {
     setLeaveOpen(false)
-    setChatOpen(false)
-    media.stopAll()
-    endSession()
+    stopLocalMedia()
+    void disconnectLiveKit()
+    connectedRoomRef.current = null
+    void leaveSession()
   }
 
-  const mediaError = media.cameraError ?? media.micError
-  const clearMediaError = () => {
-    media.clearCameraError()
-    media.clearMicError()
+  const handleNextPartner = () => {
+    stopLocalMedia()
+    void disconnectLiveKit()
+    connectedRoomRef.current = null
+    void leaveSession().then(() => {
+      window.setTimeout(() => void startSearch(), 0)
+    })
   }
 
+  const inSession = phase === 'active' || phase === 'partner-left'
+  const waitingPrivate = phase === 'connecting' && effectiveMatchMode === 'private'
+  const showStage = inSession || (phase === 'connecting' && !waitingPrivate)
+  const showSettings = phase === 'lobby' || phase === 'ended'
+  const locked = phase !== 'lobby' && phase !== 'ended'
+
+  const videoUnavailable = livekitStatus === 'error' || Boolean(mediaError)
+  const videoNotice = mediaError ?? livekitError
+
+  const partnerNames = partners.map((partner) => partner.name)
+  const onlineLabel =
+    presenceEnabled && presence.onlineCount !== null ? String(presence.onlineCount) : '—'
   const controlHint =
-    phase === 'lobby'
-      ? 'Kamera dan mikrofon mati sampai kamu menyalakannya'
-      : phase === 'searching'
-        ? matchMode === 'private'
-          ? 'Room menunggu peserta bergabung'
-          : 'Mencari partner dengan level sama atau selisih satu'
-        : phase === 'active' && mediaPreference === 'video' && !media.cameraOn
-          ? 'Kamera mati — peserta lain hanya mendengar suaramu'
-          : undefined
-
-  const onlineLabel = presenceEnabled && presence.onlineCount !== null ? String(presence.onlineCount) : '—'
+    phase === 'searching'
+      ? effectiveMatchMode === 'private'
+        ? 'Bagikan kode room ke temanmu'
+        : 'Mencari partner dengan level sama atau selisih satu'
+      : phase === 'active' && mediaPreference === 'video' && !cameraEnabled
+        ? 'Kamera mati — partner hanya mendengar suaramu'
+        : undefined
 
   return (
     <div className="mx-auto w-full max-w-5xl">
+      <ConsentGate open={!consent.accepted} onAccept={acceptConsent} />
+
       <header className="flex flex-col gap-2.5 border-b border-rule pb-3 sm:flex-row sm:items-end sm:justify-between sm:gap-3 sm:pb-4">
         <div className="min-w-0">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Matchmaking</p>
+          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+            Matchmaking
+          </p>
           <h1 className="mt-1 font-heading text-xl font-extrabold tracking-tight text-foreground sm:text-3xl">
             Challenge Speaking
           </h1>
@@ -274,228 +302,162 @@ export function ChallengeSpeakingRoom({ student }: ChallengeSpeakingRoomProps) {
         </div>
       </header>
 
-      <div className="mt-3 flex flex-col gap-2 rounded-xl bg-warning/10 px-3.5 py-2.5 ring-1 ring-warning/25 sm:flex-row sm:items-center sm:justify-between">
-        <p className="flex items-start gap-2 text-[10px] leading-snug text-foreground sm:text-[11px] sm:leading-relaxed">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />
-          <span>
-            <span className="font-semibold">Mode pratinjau UI.</span> Partner, misi, dan sesi disimulasikan.
-            <span className="hidden sm:inline"> Real-time, moderasi, dan XP aktif pada tahap berikutnya.</span>
-          </span>
-        </p>
-        <label className="flex shrink-0 items-center gap-1.5">
-          <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">Pratinjau</span>
-          <select
-            value={phase}
-            onChange={(event) => previewState(event.target.value as Phase)}
-            className="h-7 rounded-md border border-border bg-card px-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-          >
-            {PREVIEW_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      {error && (
+        <div
+          role="alert"
+          className="mt-3 flex items-start gap-2 rounded-xl bg-destructive/10 px-3.5 py-2.5 ring-1 ring-destructive/25"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden />
+          <p className="flex-1 text-[11px] leading-relaxed text-foreground">{error}</p>
+        </div>
+      )}
 
       <p aria-live="polite" className="sr-only">
         {PHASE_LABEL[phase]}
         {phase === 'active' ? `, sisa waktu ${formatClock(sessionSeconds)}` : ''}
       </p>
 
-      <section aria-label="Peserta sesi" className="mt-3 rounded-2xl bg-ink-deep p-1.5 ring-1 ring-white/10 sm:p-3">
-        <div className={cn('grid gap-1.5 sm:gap-3', gridClass)}>
-          <ParticipantTile
-            role="local"
-            name={student.name}
-            level={student.level}
-            state={media.cameraOn ? 'live' : 'idle'}
-            micOn={media.micOn}
-            cameraOn={media.cameraOn}
-            stream={media.cameraStream}
-            cameraPending={media.cameraPending}
-            compact={isGroupGrid}
-            onEnableCamera={() => void media.enableCamera(media.cameraId ?? undefined)}
-            className={tileClass}
-          />
-
-          {showPartners
-            ? partners.map((partner) => (
-                <ParticipantTile
-                  key={partner.uid}
-                  role="remote"
-                  name={partner.name}
-                  level={partner.level}
-                  state={remoteState}
-                  micOn
-                  cameraOn={false}
-                  isDemo={partner.isDemo}
-                  compact={isGroupGrid}
-                  className={tileClass}
-                />
-              ))
-            : (
-                <ParticipantTile
-                  role="remote"
-                  name="Partner"
-                  level={student.level}
-                  levelLabel="Level ±1"
-                  state={remoteState}
-                  micOn={false}
-                  cameraOn={false}
-                  searchSeconds={searchSeconds}
-                  className={tileClass}
-                />
-              )}
-
-          {Array.from({ length: emptySlots }).map((_, index) => (
-            <EmptySlotTile key={`empty-${index}`} className={tileClass} />
-          ))}
-        </div>
-
-        {inSession && mediaPreference === 'text' && (
-          <div className="mt-2">
-            <TextModeNotice onOpenChat={() => setChatOpen(true)} />
-          </div>
-        )}
-      </section>
-
-      <div className={cn('mt-3 space-y-2', phase === 'ended' && 'hidden')}>
-        <CallControls
-          micOn={media.micOn}
-          cameraOn={media.cameraOn}
-          micPending={media.micPending}
-          cameraPending={media.cameraPending}
-          onToggleMic={media.toggleMic}
-          onToggleCamera={media.toggleCamera}
+      {showStage && (
+        <SessionStage
+          student={{ name: student.name, level: student.level }}
+          selfUid={student.uid}
+          localVideoTrack={localVideoTrack}
+          micEnabled={micEnabled}
+          cameraEnabled={cameraEnabled}
+          peers={peers}
+          partners={partners}
+          phase={phase}
+          mediaPreference={mediaPreference}
+          matchMode={effectiveMatchMode}
+          gameModel={effectiveGameModel}
+          mission={mission}
+          messages={messages}
+          videoUnavailable={videoUnavailable}
+          videoNotice={videoNotice}
+          controlHint={controlHint}
+          onToggleMic={() => void setMicEnabled(!micEnabled)}
+          onToggleCamera={() => void setCameraEnabled(!cameraEnabled)}
           onOpenDevices={() => setDevicesOpen(true)}
-          onOpenChat={inSession ? () => setChatOpen(true) : undefined}
-          onOpenMission={mission ? () => setMissionOpen(true) : undefined}
-          onOpenReport={inSession ? () => setReportOpen(true) : undefined}
-          onLeave={phase === 'lobby' || phase === 'ended' ? undefined : handleLeave}
-          leaveLabel={phase === 'searching' ? 'Batalkan' : 'Keluar'}
-          leaveTone={phase === 'searching' ? 'neutral' : 'danger'}
-          hint={controlHint}
+          onOpenReport={() => setReportOpen(true)}
+          onNext={phase === 'active' ? handleNextPartner : undefined}
+          onLeave={handleLeave}
+          onSendMessage={(body) => void sendMessage(body)}
+          onReturnToLobby={returnToLobby}
+          onNextPartner={handleNextPartner}
         />
+      )}
 
-        {mediaError && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-xl bg-destructive/10 px-3.5 py-2.5 ring-1 ring-destructive/25"
-          >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden />
-            <p className="flex-1 text-[11px] leading-relaxed text-foreground">{mediaError}</p>
-            <button
-              type="button"
-              onClick={clearMediaError}
-              aria-label="Tutup pesan kesalahan perangkat"
-              className="rounded p-0.5 text-destructive transition-colors hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden />
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="mt-3 space-y-3">
-        {phase === 'ended' ? (
-          <SessionSummary
-            durationSeconds={sessionElapsed}
-            matchMode={matchMode}
-            gameModel={gameModel}
-            mission={mission}
-            participantNames={partnerNames}
-            onReturn={returnToLobby}
-            onSearchAgain={() => {
-              returnToLobby()
-              window.setTimeout(() => startSearch(), 0)
-            }}
-          />
-        ) : showSettings ? (
-          <>
-            <MatchmakingSettings
-              gameModel={gameModel}
-              matchMode={matchMode}
-              mediaPreference={mediaPreference}
-              level={student.level}
-              locked={locked}
-              roomCode={roomCode}
-              joinCode={joinCode}
-              copied={copied}
-              onGameModelChange={matchmaking.setGameModel}
-              onMatchModeChange={matchmaking.setMatchMode}
-              onMediaPreferenceChange={matchmaking.setMediaPreference}
-              onJoinCodeChange={setJoinCode}
-              onJoin={handleJoin}
-              onCopyCode={handleCopyCode}
-            />
-            <PrimaryAction
-              searching={phase === 'searching'}
-              label={matchMode === 'private' ? 'Buat room privat' : 'Cari partner bicara'}
-              meta={`${MATCH_MODE_LABEL[matchMode]} · Level ±1 · 3–5 mnt`}
-              searchSeconds={searchSeconds}
-              onStart={handleStart}
-              onCancel={cancelSearch}
-            />
-          </>
-        ) : phase === 'connecting' ? (
-          <SessionStatusPanel
-            tone="info"
-            title={partnerNames.length > 0 ? `Menghubungkan ke ${partnerNames[0]}` : 'Menghubungkan'}
-            detail="Menyiapkan koneksi media. Misi sesi muncul setelah kedua peserta terhubung."
-          />
-        ) : phase === 'reconnecting' ? (
-          <SessionStatusPanel
-            tone="warning"
-            title="Menyambung ulang"
-            detail="Koneksi terputus. Sesi dicoba dipulihkan tanpa membuat sesi baru."
-          >
-            <Button variant="outline" size="sm" onClick={() => setLeaveOpen(true)} className="h-8 gap-1.5">
-              <RotateCw className="h-3.5 w-3.5" aria-hidden />
-              Akhiri sesi
-            </Button>
-          </SessionStatusPanel>
-        ) : phase === 'partner-left' ? (
-          <SessionStatusPanel
-            tone="warning"
-            title="Partner keluar dari sesi"
-            detail="Sesi berakhir karena peserta lain meninggalkan room. Kamu bisa mencari partner baru."
-          >
-            <Button variant="outline" size="sm" onClick={returnToLobby} className="h-8">
-              Kembali ke lobby
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                returnToLobby()
-                window.setTimeout(() => startSearch(), 0)
-              }}
-              className="h-8"
-            >
-              Cari partner baru
-            </Button>
-          </SessionStatusPanel>
-        ) : (
-          <div className="space-y-3">
-            {mission ? <MissionPanel mission={mission} onOpen={() => setMissionOpen(true)} /> : <FreePlayPanel />}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-2xl bg-card px-3.5 py-2.5 ring-1 ring-foreground/10">
-              <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
-                {MATCH_MODE_LABEL[matchMode]}
-              </span>
-              <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
-                {GAME_MODEL_LABEL[gameModel]}
-              </span>
-              <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
-                Sisa {formatClock(sessionSeconds)}
-              </span>
-              <span className="ml-auto flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
-                <Users className="h-3 w-3" aria-hidden />
-                {partners.length + 1} peserta
-              </span>
+      {waitingPrivate && (
+        <div className="mt-3 rounded-2xl bg-card p-4 ring-1 ring-foreground/10">
+          <div className="flex items-start gap-2.5">
+            <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden />
+            <div className="min-w-0">
+              <p className="font-heading text-[13px] font-bold tracking-tight text-foreground">
+                Menunggu temanmu bergabung
+              </p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                Bagikan kode room ini. Sesi dimulai otomatis begitu peserta kedua masuk.
+              </p>
             </div>
           </div>
-        )}
-      </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="rounded-lg bg-secondary px-3 py-2 font-mono text-lg font-bold tracking-[0.3em] text-foreground">
+              {privateCode ?? '······'}
+            </span>
+            <Button variant="outline" size="sm" onClick={handleCopyCode} className="h-9">
+              {copied ? 'Tersalin' : 'Salin kode'}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => void cancelSearch()} className="h-9">
+              Batalkan
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {phase === 'searching' && !waitingPrivate && (
+        <div className="mt-3 flex flex-col gap-2 rounded-2xl bg-card p-4 ring-1 ring-foreground/10 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden />
+            <div>
+              <p className="font-heading text-[13px] font-bold tracking-tight text-foreground">
+                {MATCH_MODE_LABEL[effectiveMatchMode]} · mencari partner ·{' '}
+                {formatClock(searchSeconds)}
+              </p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                {effectiveMatchMode === 'group'
+                  ? 'Mengumpulkan hingga 4 siswa dalam satu room.'
+                  : 'Mencocokkan level sama atau selisih satu. Setelah 15 detik, semua level dibuka.'}
+              </p>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void cancelSearch()} className="h-8 shrink-0">
+            Batalkan
+          </Button>
+        </div>
+      )}
+
+      {showSettings && (
+        <div className="mt-3 space-y-3">
+          {phase === 'ended' && (
+            <SessionSummary
+              durationSeconds={sessionElapsed}
+              matchMode={effectiveMatchMode}
+              gameModel={effectiveGameModel}
+              mission={mission}
+              participantNames={partnerNames}
+              onReturn={() => void returnToLobby()}
+              onSearchAgain={() => {
+                void returnToLobby().then(() => startSearch())
+              }}
+            />
+          )}
+
+          <MatchmakingSettings
+            gameModel={gameModel}
+            matchMode={matchMode}
+            mediaPreference={mediaPreference}
+            level={student.level}
+            locked={locked}
+            roomCode={privateCode}
+            joinCode={joinCode}
+            copied={copied}
+            onGameModelChange={setGameModel}
+            onMatchModeChange={setMatchMode}
+            onMediaPreferenceChange={setMediaPreference}
+            onJoinCodeChange={setJoinCode}
+            onJoin={handleJoin}
+            onCopyCode={handleCopyCode}
+          />
+
+          <PrimaryAction
+            searching={false}
+            label={matchMode === 'private' ? 'Buat room privat' : 'Cari partner bicara'}
+            meta={`${MATCH_MODE_LABEL[matchMode]} · ${GAME_MODEL_LABEL[gameModel]} · 3–5 mnt`}
+            searchSeconds={searchSeconds}
+            disabled={busy || !consent.accepted}
+            onStart={handleStart}
+            onCancel={() => void cancelSearch()}
+          />
+
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-card px-3.5 py-2.5 ring-1 ring-foreground/10">
+            <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
+              Perangkat
+            </span>
+            <span className="font-mono text-[10px] text-foreground">
+              {media.cameraOn ? 'Kamera siap' : 'Kamera mati'} · {media.micOn ? 'Mikrofon siap' : 'Mikrofon mati'}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDevicesOpen(true)}
+              className="ml-auto h-8"
+            >
+              Uji perangkat
+            </Button>
+          </div>
+        </div>
+      )}
 
       <div className="mt-3 flex items-center gap-3 rounded-2xl bg-card px-3.5 py-2.5 ring-1 ring-foreground/10">
         <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
@@ -512,66 +474,54 @@ export function ChallengeSpeakingRoom({ student }: ChallengeSpeakingRoomProps) {
             </span>
           ))}
           {presence.users.length > 6 && (
-            <span className="ml-0.5 font-mono text-[10px] text-muted-foreground">+{presence.users.length - 6}</span>
+            <span className="ml-0.5 font-mono text-[10px] text-muted-foreground">
+              +{presence.users.length - 6}
+            </span>
           )}
           {presence.users.length === 0 && (
-            <span className="truncate font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-              {!presenceEnabled
-                ? 'Aktif setelah layanan real-time terhubung'
-                : presence.error
-                  ? 'Data online tidak tersedia'
-                  : presence.onlineCount === null
-                    ? 'Menghubungkan data online'
-                    : 'Menunggu siswa lain'}
+            <span className="font-mono text-[10px] text-muted-foreground">
+              {presenceEnabled ? 'Belum ada siswa lain' : 'Presence tidak aktif'}
             </span>
           )}
         </div>
+        <span className="flex shrink-0 items-center gap-1 font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
+          <Users className="h-3 w-3" aria-hidden />
+          {onlineLabel}
+        </span>
       </div>
 
       <DeviceSettingsDialog open={devicesOpen} onOpenChange={setDevicesOpen} media={media} />
-
-      <MissionDialog
-        open={missionDialogOpen && Boolean(mission)}
-        mission={mission}
-        partnerNames={partnerNames}
-        onStart={() => {
-          setMissionOpen(false)
-          startSession()
-        }}
-      />
-
-      <RoomChat
-        open={chatOpen}
-        onOpenChange={setChatOpen}
-        messages={messages}
-        partnerNames={partnerNames}
-        onSend={sendMessage}
-      />
-
       <ReportDialog
         open={reportOpen}
         onOpenChange={setReportOpen}
-        partnerName={partnerNames[0] ?? ''}
+        partnerName={partnerNames[0] ?? 'Partner'}
       />
 
       <Dialog open={leaveOpen} onOpenChange={setLeaveOpen}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle>Akhiri sesi?</DialogTitle>
-            <DialogDescription>
-              Sesi berakhir untuk semua peserta. XP diberikan setelah server mengonfirmasi sesi selesai.
+            <DialogTitle className="font-heading text-base font-bold">Akhiri sesi?</DialogTitle>
+            <DialogDescription className="text-[12px] leading-relaxed">
+              Kamera dan mikrofon akan dimatikan, dan partner akan melihat bahwa kamu keluar.
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setLeaveOpen(false)}>
-              Tetap di sesi
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setLeaveOpen(false)}>
+              Lanjut bicara
             </Button>
-            <Button variant="destructive" onClick={confirmLeave}>
+            <Button variant="destructive" size="sm" onClick={confirmLeave}>
               Akhiri sesi
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {phase === 'active' && (
+        <p className="mt-3 flex items-center justify-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
+          <RotateCw className="h-3 w-3" aria-hidden />
+          Sisa {formatClock(sessionSeconds)} · {MATCH_MODE_LABEL[effectiveMatchMode]}
+        </p>
+      )}
     </div>
   )
 }

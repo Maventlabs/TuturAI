@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { conversationLevelFromNumber } from '@tuturai/domain'
-import { ConversationPartner } from '@/components/student/conversation/conversation-partner'
+import { TutorStage } from '@/components/student/ai-tutor/tutor-stage'
 import { getSessionProfile } from '@/lib/auth'
 
 export const metadata: Metadata = {
@@ -13,7 +13,7 @@ export default async function LatihanBicaraAIPage() {
   const { profile } = await getSessionProfile()
 
   return (
-    <ConversationPartner
+    <TutorStage
       initialLevel={conversationLevelFromNumber(profile?.level ?? 1)}
       studentName={profile?.full_name ?? null}
     />

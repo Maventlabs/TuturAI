@@ -31,6 +31,7 @@ function questionFromData(id: string, data: DocumentData): QuestionBankItem {
     options: Array.isArray(data.options) ? data.options : [],
     explanation: data.explanation ?? '',
     tags: Array.isArray(data.tags) ? data.tags : [],
+    title: typeof data.title === 'string' ? data.title : undefined,
     word: typeof data.word === 'string' ? data.word : undefined,
     meaning: typeof data.meaning === 'string' ? data.meaning : undefined,
     example: typeof data.example === 'string' ? data.example : undefined,
@@ -38,6 +39,10 @@ function questionFromData(id: string, data: DocumentData): QuestionBankItem {
     tip: typeof data.tip === 'string' ? data.tip : undefined,
     audioText: typeof data.audioText === 'string' ? data.audioText : undefined,
     audioUrl: typeof data.audioUrl === 'string' ? data.audioUrl : undefined,
+    listeningSetId: typeof data.listeningSetId === 'string' ? data.listeningSetId : undefined,
+    listeningSetTitle: typeof data.listeningSetTitle === 'string' ? data.listeningSetTitle : undefined,
+    listeningSetOrder: Number.isInteger(data.listeningSetOrder) ? (data.listeningSetOrder as number) : undefined,
+    listeningSetSize: Number.isInteger(data.listeningSetSize) ? (data.listeningSetSize as number) : undefined,
   }
 }
 

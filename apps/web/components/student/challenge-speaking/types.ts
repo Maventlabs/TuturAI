@@ -2,27 +2,7 @@ export type MatchMode = '1v1' | 'group' | 'private'
 export type GameModel = 'instruction' | 'freeplay'
 export type MediaPreference = 'video' | 'audio' | 'text'
 
-export type Phase =
-  | 'lobby'
-  | 'searching'
-  | 'connecting'
-  | 'mission'
-  | 'active'
-  | 'reconnecting'
-  | 'partner-left'
-  | 'ended'
-
-export type TileState =
-  | 'idle'
-  | 'waiting'
-  | 'searching'
-  | 'connecting'
-  | 'live'
-  | 'audio'
-  | 'text'
-  | 'reconnecting'
-  | 'left'
-  | 'ended'
+export type Phase = 'lobby' | 'searching' | 'connecting' | 'active' | 'partner-left' | 'ended'
 
 export type MissionType =
   | 'Role-play'
@@ -39,21 +19,6 @@ export interface Mission {
   objective: string
   instructions: string[]
   talkingPoints: string[]
-}
-
-export interface Participant {
-  uid: string
-  name: string
-  level: number
-  isDemo?: boolean
-}
-
-export interface ChatMessage {
-  id: string
-  author: 'me' | 'partner'
-  authorName: string
-  body: string
-  at: number
 }
 
 export const SESSION_LIMIT_SECONDS = 300

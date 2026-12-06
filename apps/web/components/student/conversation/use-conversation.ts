@@ -10,6 +10,7 @@ import {
   type ConversationVocabularyNote,
 } from '@tuturai/domain'
 import { useMicrophone } from '@/hooks/use-microphone'
+import { useSpeechRecognition } from '@/hooks/use-speech-recognition'
 import type { OrbState } from '@/components/student/ai-tutor/voice-orb'
 import { useAudioPlayback } from './use-audio-playback'
 import { useHandsFree } from './use-hands-free'
@@ -63,8 +64,12 @@ async function readError(response: Response, fallback: string) {
   }
 }
 
+const SILENT_BANDS = [0, 0, 0, 0, 0]
+
 export function useConversation(initialLevel: ConversationLevel) {
   const mic = useMicrophone({ liveLevels: false })
+  const speech = useSpeechRecognition('en-US')
+  const { start: startSpeech, stop: stopSpeech, reset: resetSpeech, finalTranscriptRef } = speech
   const [level, setLevel] = useState<ConversationLevel>(initialLevel)
   const [mode, setMode] = useState<ConversationMode>('push-to-talk')
   const [session, setSession] = useState<ConversationSessionView | null>(null)
@@ -75,6 +80,7 @@ export function useConversation(initialLevel: ConversationLevel) {
   const [starting, setStarting] = useState(false)
   const [ending, setEnding] = useState(false)
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null)
+  const [pendingTranscript, setPendingTranscript] = useState('')
   const [speechErrors, setSpeechErrors] = useState<Record<string, boolean>>({})
   const [history, setHistory] = useState<ConversationHistoryItem[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
@@ -87,8 +93,12 @@ export function useConversation(initialLevel: ConversationLevel) {
     if (mic.status === 'recording') return
     mic.reset()
     const started = await mic.start()
+    if (started) {
+      resetSpeech()
+      startSpeech()
+    }
     setPhase(started ? 'listening' : 'error')
-  }, [mic])
+  }, [mic, resetSpeech, startSpeech])
 
   const handlePlaybackEnded = () => {
     setSpeakingTurnId(null)
@@ -97,7 +107,14 @@ export function useConversation(initialLevel: ConversationLevel) {
   }
 
   const playback = useAudioPlayback(handlePlaybackEnded)
-  const { prime, play, stop: stopPlayback, levelRef: playbackLevelRef } = playback
+  const {
+    prime,
+    play,
+    stop: stopPlayback,
+    levelRef: playbackLevelRef,
+    bandsRef: playbackBandsRef,
+    progressRef: playbackProgressRef,
+  } = playback
 
   const ensureSpeechUrl = useCallback(async (turnId: string, text: string) => {
     const cached = speechUrls.current.get(turnId)
@@ -153,14 +170,28 @@ export function useConversation(initialLevel: ConversationLevel) {
       setPhase('processing')
       setError(null)
       const turnId = newTurnId()
+      // The browser transcript is the primary path: it is what the student
+      // already sees on screen, and it keeps the turn working when the
+      // server-side STT tunnel is not configured. Audio is the fallback for
+      // browsers without the Web Speech API.
+      const browserTranscript = finalTranscriptRef.current.trim()
+      setPendingTranscript(browserTranscript)
 
       try {
-        const form = new FormData()
-        form.append('sessionId', session.id)
-        form.append('turnId', turnId)
-        form.append('audio', blob, 'speech.webm')
-
-        const response = await fetch('/api/student/conversation/turn', { method: 'POST', body: form })
+        let response: Response
+        if (browserTranscript) {
+          response = await fetch('/api/student/conversation/turn', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: session.id, turnId, transcript: browserTranscript }),
+          })
+        } else {
+          const form = new FormData()
+          form.append('sessionId', session.id)
+          form.append('turnId', turnId)
+          form.append('audio', blob, 'speech.webm')
+          response = await fetch('/api/student/conversation/turn', { method: 'POST', body: form })
+        }
         if (!response.ok) {
           const failure = await readError(response, 'Ucapanmu belum berhasil diproses. Coba lagi.')
           if (failure.transcript) {
@@ -184,13 +215,14 @@ export function useConversation(initialLevel: ConversationLevel) {
         const studentTurn = payload.data.studentTurn as ConversationTurnView
         const tutorTurn = payload.data.tutorTurn as ConversationTurnView
         setTurns((previous) => [...previous, studentTurn, tutorTurn])
+        setPendingTranscript('')
         await speakTurn(tutorTurn.id, tutorTurn.transcript)
       } catch (cause) {
         setPhase('error')
         setError(cause instanceof Error ? cause.message : 'Terjadi kesalahan. Coba lagi.')
       }
     },
-    [session, speakTurn],
+    [finalTranscriptRef, session, speakTurn],
   )
 
   useEffect(() => {
@@ -250,14 +282,20 @@ export function useConversation(initialLevel: ConversationLevel) {
     stopPlayback()
     setSpeakingTurnId(null)
     setError(null)
+    setPendingTranscript('')
     mic.reset()
     const started = await mic.start()
+    if (started) {
+      resetSpeech()
+      startSpeech()
+    }
     setPhase(started ? 'listening' : 'error')
-  }, [mic, phase, prime, session, stopPlayback])
+  }, [mic, phase, prime, resetSpeech, session, startSpeech, stopPlayback])
 
   const endTurn = useCallback(() => {
     if (mic.status === 'recording') mic.stop()
-  }, [mic])
+    stopSpeech()
+  }, [mic, stopSpeech])
 
   const interrupt = useCallback(() => {
     stopPlayback()
@@ -290,9 +328,10 @@ export function useConversation(initialLevel: ConversationLevel) {
         discardBlobRef.current = true
         mic.stop()
       }
+      stopSpeech()
       setPhase('idle')
     },
-    [mic, mode, phase, resumeListening, session],
+    [mic, mode, phase, resumeListening, session, stopSpeech],
   )
 
   const endSession = useCallback(async (): Promise<ConversationSummary | null> => {
@@ -304,6 +343,9 @@ export function useConversation(initialLevel: ConversationLevel) {
       discardBlobRef.current = true
       mic.stop()
     }
+    stopSpeech()
+    resetSpeech()
+    setPendingTranscript('')
     setEnding(true)
     setError(null)
 
@@ -326,7 +368,7 @@ export function useConversation(initialLevel: ConversationLevel) {
     } finally {
       setEnding(false)
     }
-  }, [mic, session, stopPlayback])
+  }, [mic, resetSpeech, session, stopPlayback, stopSpeech])
 
   const newSession = useCallback(() => {
     stopPlayback()
@@ -335,6 +377,8 @@ export function useConversation(initialLevel: ConversationLevel) {
       mic.stop()
     }
     mic.reset()
+    stopSpeech()
+    resetSpeech()
     for (const url of speechUrls.current.values()) URL.revokeObjectURL(url)
     speechUrls.current.clear()
     setSession(null)
@@ -343,13 +387,15 @@ export function useConversation(initialLevel: ConversationLevel) {
     setError(null)
     setSpeechErrors({})
     setSpeakingTurnId(null)
+    setPendingTranscript('')
     setPhase('idle')
-  }, [mic, stopPlayback])
+  }, [mic, resetSpeech, stopPlayback, stopSpeech])
 
   const resumeSession = useCallback(
     async (sessionId: string): Promise<ConversationSummary | null> => {
       stopPlayback()
       setError(null)
+      setPendingTranscript('')
       try {
         const response = await fetch(`/api/student/conversation/session/${sessionId}`)
         if (!response.ok) {
@@ -423,6 +469,12 @@ export function useConversation(initialLevel: ConversationLevel) {
     return 0
   }, [mic.volumeRef, phase, playbackLevelRef])
 
+  const getBands = useCallback(() => {
+    if (phase === 'listening') return mic.bandsRef.current
+    if (phase === 'speaking') return playbackBandsRef.current
+    return SILENT_BANDS
+  }, [mic.bandsRef, phase, playbackBandsRef])
+
   useEffect(() => {
     const urls = speechUrls.current
     return () => {
@@ -451,8 +503,13 @@ export function useConversation(initialLevel: ConversationLevel) {
     micSeconds: mic.seconds,
     micError: mic.errorMessage,
     handsFreeSpeaking,
+    liveTranscript: speech.interimTranscript,
+    speechSupported: speech.supported,
+    pendingTranscript,
     orbState,
     getLevel,
+    getBands,
+    playbackProgressRef,
     startSession,
     beginTurn,
     endTurn,

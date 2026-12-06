@@ -18,6 +18,8 @@ interface UseMicrophoneResult {
   volume: number
   /** Same value as `volume`, but readable inside an animation frame without re-rendering. */
   volumeRef: { current: number }
+  /** Five normalized 0..1 bands, low to high frequency, for per-band visuals. */
+  bandsRef: { current: number[] }
   /** Seconds elapsed in the current recording. */
   seconds: number
   /** Blob URL of the last completed recording, or null. */
@@ -31,6 +33,23 @@ interface UseMicrophoneResult {
 }
 
 const BAR_COUNT = 28
+
+/**
+ * Bin edges for five speech bands on a 256-point FFT (128 bins, ~172 Hz per
+ * bin at 44.1 kHz): 170-340, 340-860, 860-2k, 2k-4k, 4k-8k Hz.
+ */
+const BAND_EDGES = [1, 2, 5, 12, 24, 48]
+const BAND_COUNT = BAND_EDGES.length - 1
+
+function readBands(data: Uint8Array, out: number[]) {
+  for (let band = 0; band < BAND_COUNT; band += 1) {
+    const start = BAND_EDGES[band]
+    const end = Math.min(BAND_EDGES[band + 1], data.length)
+    let sum = 0
+    for (let index = start; index < end; index += 1) sum += data[index]
+    out[band] = end > start ? sum / (end - start) / 255 : 0
+  }
+}
 
 export interface UseMicrophoneOptions {
   /**
@@ -51,6 +70,7 @@ export function useMicrophone(options: UseMicrophoneOptions = {}): UseMicrophone
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const volumeRef = useRef(0)
+  const bandsRef = useRef<number[]>(new Array(BAND_COUNT).fill(0))
 
   const streamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -91,6 +111,7 @@ export function useMicrophone(options: UseMicrophoneOptions = {}): UseMicrophone
     if (!analyser) return
     const data = new Uint8Array(analyser.frequencyBinCount)
     analyser.getByteFrequencyData(data)
+    readBands(data, bandsRef.current)
 
     // Down-sample the frequency bins into BAR_COUNT bars.
     const step = Math.floor(data.length / BAR_COUNT) || 1
@@ -213,6 +234,7 @@ export function useMicrophone(options: UseMicrophoneOptions = {}): UseMicrophone
     setLevels(new Array(BAR_COUNT).fill(0))
     setVolume(0)
     volumeRef.current = 0
+    bandsRef.current.fill(0)
     setStatus('idle')
   }, [])
 
@@ -226,6 +248,7 @@ export function useMicrophone(options: UseMicrophoneOptions = {}): UseMicrophone
     setLevels(new Array(BAR_COUNT).fill(0))
     setVolume(0)
     volumeRef.current = 0
+    bandsRef.current.fill(0)
     setStatus('idle')
     setErrorMessage(null)
   }, [])
@@ -235,6 +258,7 @@ export function useMicrophone(options: UseMicrophoneOptions = {}): UseMicrophone
     levels,
     volume,
     volumeRef,
+    bandsRef,
     seconds,
     audioUrl,
     audioBlob,

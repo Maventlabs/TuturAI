@@ -836,16 +836,25 @@ async function runStudent(config) {
     // The listening page requests `?type=listening&limit=20` and the API caps a
     // window at 20 cards, so the deterministic fixture bank must fill the whole
     // window; otherwise real production cards render without a deterministic
-    // correct option and the completion score cannot be proven.
-    ...Array.from({ length: 20 }, (_, index) => ({
-      id: `${prefix}-listening-${String(index).padStart(2, '0')}`,
-      type: 'listening',
-      skill: 'listening',
-      prompt: `${config.testPrefix} listening question ${index + 1}: what did the speaker say?`,
-      audioText: 'The correct answer is the first option.',
-      options: ['correct', 'incorrect', 'maybe', 'unknown'],
-      correctOption: 0,
-    })),
+    // correct option and the completion score cannot be proven. Listening is
+    // drawn as recordings of five questions, so the window is four recordings.
+    ...Array.from({ length: 4 }, (_, setIndex) =>
+      Array.from({ length: 5 }, (_, order) => ({
+        id: `${prefix}-listening-s${setIndex + 1}-q${order + 1}`,
+        type: 'listening',
+        skill: 'listening',
+        title: `${config.testPrefix} listening recording ${setIndex + 1}`,
+        prompt: `${config.testPrefix} listening question ${setIndex * 5 + order + 1}: what did the speaker say?`,
+        audioText: 'The correct answer is the first option.',
+        audioUrl: '/audio/listening/e2e-silence.wav',
+        listeningSetId: `${prefix}-listening-set-${setIndex + 1}`,
+        listeningSetTitle: `${config.testPrefix} listening recording ${setIndex + 1}`,
+        listeningSetOrder: order,
+        listeningSetSize: 5,
+        options: ['correct', 'incorrect', 'maybe', 'unknown'],
+        correctOption: 0,
+      })),
+    ).flat(),
     ...Array.from({ length: 20 }, (_, index) => ({
       id: `${prefix}-test-${String(index).padStart(2, '0')}`,
       type: 'test',
@@ -968,13 +977,23 @@ async function runStudent(config) {
 
     await gotoSettled(page, new URL('/siswa/listening', config.baseUrl))
     await page.getByRole('heading', { name: 'Listening Comprehension', exact: true }).waitFor()
-    await page.getByText('Memuat latihan listening...').waitFor({ state: 'detached', timeout: 30_000 })
-    const correctOptions = page.getByRole('button', { name: 'correct', exact: true })
-    const listeningCount = await correctOptions.count()
-    assert(listeningCount >= 10, `Listening test fixture bank returned only ${listeningCount} E2E cards.`)
-    for (let index = 0; index < listeningCount; index += 1) await correctOptions.nth(index).click()
-    await page.getByRole('button', { name: 'Kumpulkan Jawaban', exact: true }).click()
-    await page.getByRole('dialog').getByText('Aktivitas selesai').waitFor()
+    await page.getByText('Memuat latihan listening', { exact: true }).waitFor({ state: 'detached', timeout: 30_000 })
+    await page.getByRole('button', { name: /Mudah/ }).click()
+    await page.getByRole('button', { name: 'Mulai audio', exact: true }).click()
+    const listeningOptions = page.getByRole('group', { name: 'Pilihan jawaban' }).getByRole('button')
+    const listeningSets = 4
+    const listeningCount = listeningSets * 5
+    for (let setIndex = 0; setIndex < listeningSets; setIndex += 1) {
+      for (let order = 0; order < 5; order += 1) {
+        await listeningOptions.first().click()
+        if (order < 4) await page.getByRole('button', { name: 'Berikutnya', exact: true }).click()
+      }
+      if (setIndex < listeningSets - 1) {
+        await page.getByRole('button', { name: 'Rekaman berikutnya', exact: true }).click()
+      }
+    }
+    await page.getByRole('button', { name: 'Kumpulkan', exact: true }).click()
+    await page.getByRole('dialog').getByText('Latihan listening selesai').waitFor()
     await page.getByRole('dialog').getByText('100/100', { exact: true }).waitFor()
 
     const testCount = await answerQuestionRound('/siswa/tes', 'Tes Pedagogis')
@@ -1000,8 +1019,10 @@ async function runStudent(config) {
     const servedIds = servedActivities
     const attemptedIds = new Set(e2eAttempts.map((doc) => doc.data().questionId))
     const unattempted = [...servedIds].filter((id) => !attemptedIds.has(id))
-    // quiz(10) + listening(20) + test(20) + vocabulary(20) deterministic cards.
-    assert(servedIds.size >= 70, `Production only served ${servedIds.size} distinct learning activities.`)
+    // listening(20) + test(20) + vocabulary(20) deterministic cards. The
+    // integrated quiz draws its own attempt through the quiz API, so it no
+    // longer adds question-bank cards to this window.
+    assert(servedIds.size >= 60, `Production only served ${servedIds.size} distinct learning activities.`)
     assert(unattempted.length === 0, `${unattempted.length} served activities did not persist a Firestore attempt: ${JSON.stringify(unattempted.slice(0, 5))}.`)
     const conversationAttempts = await admin.db.collection('conversationTextAttempts').where('studentId', '==', studentUid).limit(100).get()
     const persistedConversation = conversationAttempts.docs.filter((doc) => {

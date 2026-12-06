@@ -10,6 +10,11 @@ overrides:
   # Node runtime. jose@6 exports importJWK/exportSPKI signatures unchanged in v5.
   jose: 5.9.6
   '@grpc/grpc-js': 1.14.5
+  # faye-websocket (via firebase/@firebase/database) and rimraf>glob (via
+  # firebase-admin>google-gax) resolve releases that carry open advisories.
+  # Both patches are drop-in: no API used by these chains changed.
+  cross-spawn: 7.1.1
+  websocket-driver: 0.8.3
 
 onlyBuiltDependencies:
   - esbuild

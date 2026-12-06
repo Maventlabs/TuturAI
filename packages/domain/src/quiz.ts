@@ -20,6 +20,13 @@ export const QUIZ_TOTAL_QUESTIONS = QUIZ_QUESTIONS_PER_SECTION * QUIZ_SECTION_ID
 export const QUIZ_DURATION_MS = 30 * 60 * 1_000
 export const QUIZ_READING_PASSAGE_COUNT = 2
 export const QUIZ_QUESTIONS_PER_PASSAGE = 5
+/**
+ * The listening section is drawn as whole recordings, not loose questions: two
+ * recordings of five questions each fill the ten-question section, so one audio
+ * always answers five questions.
+ */
+export const QUIZ_LISTENING_SET_COUNT = 2
+export const QUIZ_QUESTIONS_PER_LISTENING_SET = 5
 
 /** Equal contribution per section; the three weights sum to exactly 1. */
 export const QUIZ_SECTION_WEIGHTS: Record<QuizSectionId, number> = {
@@ -165,6 +172,10 @@ export interface QuizQuestionView {
   passageId?: string
   audioUrl?: string
   questionType?: string
+  listeningSetId?: string
+  listeningSetTitle?: string
+  listeningSetOrder?: number
+  listeningSetSize?: number
 }
 
 export interface QuizPassageView {
@@ -185,6 +196,10 @@ export interface QuizReviewItem {
   explanation: string
   passageId?: string
   audioUrl?: string
+  listeningSetId?: string
+  listeningSetTitle?: string
+  listeningSetOrder?: number
+  listeningSetSize?: number
 }
 
 export interface QuizResultView {

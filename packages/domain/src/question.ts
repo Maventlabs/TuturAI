@@ -32,6 +32,7 @@ export interface QuestionBankItem {
   options: string[]
   explanation: string
   tags: string[]
+  title?: string
   word?: string
   meaning?: string
   example?: string
@@ -40,6 +41,16 @@ export interface QuestionBankItem {
   audioText?: string
   /** Pre-rendered model recording, served from the app's public audio bank. */
   audioUrl?: string
+  /**
+   * Listening items that share one recording carry the same set id. One
+   * recording answers every question in its set, so the player is keyed by the
+   * set instead of the question.
+   */
+  listeningSetId?: string
+  listeningSetTitle?: string
+  /** Position of this question inside its recording, starting at 0. */
+  listeningSetOrder?: number
+  listeningSetSize?: number
 }
 
 export interface QuestionAnswerInput {

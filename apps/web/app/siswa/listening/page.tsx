@@ -9,9 +9,9 @@ export default function ListeningPage() {
       <PracticeHeader
         eyebrow="Latihan / Listening"
         title="Listening Comprehension"
-        description="Sekali dengar, tanpa ulang. Pilih level, dengarkan audio sampai selesai, lalu jawab pertanyaan yang muncul satu per satu."
+        description="Sekali dengar, tanpa ulang. Pilih level, dengarkan dua rekaman sampai selesai, lalu jawab lima pertanyaan untuk setiap rekaman."
         meta={[
-          { label: 'Level', value: 3 },
+          { label: 'Rekaman', value: 2 },
           { label: 'Putar', value: '1×' },
           { label: 'Skor', value: 'Server' },
         ]}

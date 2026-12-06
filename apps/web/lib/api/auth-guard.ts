@@ -9,7 +9,7 @@ export async function requireAuth() {
   if (!user) {
     return {
       ok: false as const,
-      response: NextResponse.json(apiError('UNAUTHENTICATED', 'Authentication is required'), { status: 401 }),
+      response: NextResponse.json(apiError('UNAUTHENTICATED', 'Kamu perlu masuk dulu untuk melanjutkan.'), { status: 401 }),
     }
   }
 
@@ -17,7 +17,7 @@ export async function requireAuth() {
     return {
       ok: false as const,
       response: NextResponse.json(
-        apiError('EXTERNAL_SERVICE_ERROR', 'Profile data is temporarily unavailable', {
+        apiError('EXTERNAL_SERVICE_ERROR', 'Data profilmu sedang tidak bisa dimuat. Coba lagi sebentar.', {
           code: 'PROFILE_UNAVAILABLE',
           retryable: true,
         }),
@@ -29,7 +29,7 @@ export async function requireAuth() {
   if (!profile) {
     return {
       ok: false as const,
-      response: NextResponse.json(apiError('UNAUTHENTICATED', 'Authentication is required'), { status: 401 }),
+      response: NextResponse.json(apiError('UNAUTHENTICATED', 'Kamu perlu masuk dulu untuk melanjutkan.'), { status: 401 }),
     }
   }
 
@@ -43,7 +43,7 @@ export async function requireRole(requiredRole: UserRole) {
   if (auth.profile.role !== requiredRole) {
     return {
       ok: false as const,
-      response: NextResponse.json(apiError('FORBIDDEN', 'This action is not available for your role'), { status: 403 }),
+      response: NextResponse.json(apiError('FORBIDDEN', 'Aksi ini tidak tersedia untuk peran akunmu.'), { status: 403 }),
     }
   }
 
