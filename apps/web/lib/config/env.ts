@@ -75,12 +75,31 @@ function routeWithPath(name: string, fallback: AiRoute): { route: AiRoute; path?
   return { route: head, path: rest.length > 0 ? `/${rest.join('/')}` : undefined }
 }
 
+/**
+ * The Vercel AI Gateway is the zero-config default: the deployment
+ * authenticates it, so the tutor already has a model before a self-hosted
+ * provider is connected. Any explicit AI_V1_* / AI_TTS_* value still wins, so
+ * pointing the app at your own server is only an env change.
+ */
+const AI_GATEWAY_BASE_URL = 'https://ai-gateway.vercel.sh/v1'
+const AI_GATEWAY_LLM_MODEL = 'openai/gpt-4.1-mini'
+const AI_GATEWAY_TTS_MODEL = 'openai/tts-1'
+const AI_GATEWAY_STT_MODEL = 'openai/whisper-1'
+
+function gatewayApiKey(): string | undefined {
+  return optional('AI_GATEWAY_API_KEY') ?? optional('VERCEL_OIDC_TOKEN')
+}
+
+function gatewayBaseUrl(): string | undefined {
+  return gatewayApiKey() ? AI_GATEWAY_BASE_URL : undefined
+}
+
 function baseUrlFor(route: AiRoute): string | undefined {
-  return route === 'local' ? optional('AI_LOCAL_BASE_URL') : required('AI_V1_BASE_URL')
+  return route === 'local' ? optional('AI_LOCAL_BASE_URL') : optional('AI_V1_BASE_URL') ?? gatewayBaseUrl()
 }
 
 function apiKeyFor(route: AiRoute): string | undefined {
-  return route === 'v1' ? required('AI_V1_API_KEY') : optional('AI_LOCAL_API_KEY')
+  return route === 'v1' ? optional('AI_V1_API_KEY') ?? gatewayApiKey() : optional('AI_LOCAL_API_KEY')
 }
 
 /**
@@ -91,8 +110,8 @@ function apiKeyFor(route: AiRoute): string | undefined {
  * audio route still fails closed with 503 when nothing is configured.
  */
 function readSttBaseUrl(route: AiRoute): string | undefined {
-  if (route === 'local') return optional('AI_LOCAL_BASE_URL') ?? undefined
-  return optional('AI_V1_BASE_URL') ?? optional('AI_LOCAL_BASE_URL') ?? undefined
+  if (route === 'local') return optional('AI_LOCAL_BASE_URL') ?? gatewayBaseUrl()
+  return optional('AI_V1_BASE_URL') ?? optional('AI_LOCAL_BASE_URL') ?? gatewayBaseUrl()
 }
 
 export const publicEnv = {
@@ -166,15 +185,23 @@ const TTS_ATTEMPT_TIMEOUT_MS = 10_000
 
 export function getTtsEnv() {
   const ttsRoute = route('AI_TTS_ROUTE', 'local')
-  const apiKey = optional('AI_TTS_API_KEY') ?? apiKeyFor(ttsRoute)
-  const modelIds = uniqueValues([
+  const baseUrl = optional('AI_TTS_BASE_URL') ?? baseUrlFor(ttsRoute) ?? gatewayBaseUrl()
+  const usingGateway = baseUrl === AI_GATEWAY_BASE_URL
+  const apiKey = optional('AI_TTS_API_KEY') ?? (usingGateway ? gatewayApiKey() : apiKeyFor(ttsRoute))
+  const configuredModelIds = uniqueValues([
     optional('AI_TTS_MODEL_ID_1'),
     optional('AI_TTS_MODEL_ID_2'),
     optional('AI_TTS_MODEL_ID_3'),
     optional('AI_TTS_MODEL_ID'),
   ])
+  // Explicit model IDs always win; the gateway default only fills an empty list.
+  const modelIds =
+    configuredModelIds.length > 0
+      ? configuredModelIds
+      : usingGateway
+        ? [AI_GATEWAY_TTS_MODEL]
+        : []
 
-  const baseUrl = optional('AI_TTS_BASE_URL') ?? baseUrlFor(ttsRoute)
   const configuredProtocol = optional('AI_TTS_PROTOCOL')
 
   return {
@@ -227,6 +254,8 @@ export function getAiEnv() {
   // path transcribes client-side and needs no STT endpoint at all, so a missing
   // STT base URL/model must not throw here. Routes validate what they need.
   const sttBaseUrl = readSttBaseUrl(stt.route)
+  const llmBaseUrl = baseUrlFor(llmRoute)
+  const usingGateway = llmBaseUrl === AI_GATEWAY_BASE_URL
 
   return {
     ai: {
@@ -239,14 +268,18 @@ export function getAiEnv() {
         path: stt.path ?? '/audio/transcriptions',
         baseUrl: sttBaseUrl,
         apiKey: sttBaseUrl ? apiKeyFor(stt.route) : undefined,
-        modelId: optional('AI_STT_MODEL_ID'),
+        modelId:
+          optional('AI_STT_MODEL_ID') ??
+          (sttBaseUrl === AI_GATEWAY_BASE_URL ? AI_GATEWAY_STT_MODEL : undefined),
       },
       tts,
       llm: {
         route: llmRoute,
-        baseUrl: baseUrlFor(llmRoute),
+        baseUrl: llmBaseUrl,
         apiKey: apiKeyFor(llmRoute),
-        modelId: required('AI_LLM_MODEL_ID'),
+        modelId:
+          optional('AI_LLM_MODEL_ID') ??
+          (usingGateway ? AI_GATEWAY_LLM_MODEL : required('AI_LLM_MODEL_ID')),
       },
     },
   } as const

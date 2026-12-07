@@ -65,6 +65,8 @@ async function readError(response: Response, fallback: string) {
 }
 
 const SILENT_BANDS = [0, 0, 0, 0, 0]
+/** Empty means "no per-band data", so the orb falls back to overall energy. */
+const EMPTY_BANDS: number[] = []
 
 export function useConversation(initialLevel: ConversationLevel) {
   const mic = useMicrophone({ liveLevels: false })
@@ -100,13 +102,13 @@ export function useConversation(initialLevel: ConversationLevel) {
     setPhase(started ? 'listening' : 'error')
   }, [mic, resetSpeech, startSpeech])
 
-  const handlePlaybackEnded = () => {
+  const finishSpeaking = useCallback(() => {
     setSpeakingTurnId(null)
     setPhase('idle')
     if (mode === 'hands-free' && session?.status === 'active') void resumeListening()
-  }
+  }, [mode, resumeListening, session])
 
-  const playback = useAudioPlayback(handlePlaybackEnded)
+  const playback = useAudioPlayback(finishSpeaking)
   const {
     prime,
     play,
@@ -115,6 +117,82 @@ export function useConversation(initialLevel: ConversationLevel) {
     bandsRef: playbackBandsRef,
     progressRef: playbackProgressRef,
   } = playback
+
+  // speechSynthesis is the zero-config voice: when the server TTS route is not
+  // configured (or fails), the browser still reads the line so the orb and the
+  // caption stay in step instead of going silent.
+  const browserSpeechRef = useRef(false)
+  const browserUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null)
+
+  const cancelBrowserSpeech = useCallback(() => {
+    browserSpeechRef.current = false
+    browserUtteranceRef.current = null
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+  }, [])
+
+  const primeBrowserSpeech = useCallback(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+    const synth = window.speechSynthesis
+    synth.getVoices()
+    if (synth.speaking || synth.pending) return
+    // Safari only starts speech that begins inside a gesture, so warm the
+    // engine with a silent utterance while the tap is still active.
+    const unlock = new SpeechSynthesisUtterance(' ')
+    unlock.volume = 0
+    synth.speak(unlock)
+  }, [])
+
+  const speakWithBrowser = useCallback(
+    (text: string) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false
+      const synth = window.speechSynthesis
+      browserUtteranceRef.current = null
+      browserSpeechRef.current = false
+      synth.cancel()
+
+      const utterance = new SpeechSynthesisUtterance(text)
+      utterance.lang = 'en-US'
+      utterance.rate = 0.98
+      utterance.pitch = 1
+      const voice = synth.getVoices().find((item) => item.lang?.toLowerCase().startsWith('en'))
+      if (voice) utterance.voice = voice
+
+      const total = Math.max(1, text.length)
+      utterance.onboundary = (event) => {
+        if (event.name && event.name !== 'word') return
+        playbackProgressRef.current = Math.min(1, event.charIndex / total)
+      }
+      // A cancelled utterance still fires end/error in some browsers, so only
+      // the utterance that is still current may finish the turn.
+      utterance.onend = () => {
+        if (browserUtteranceRef.current !== utterance) return
+        browserUtteranceRef.current = null
+        browserSpeechRef.current = false
+        playbackProgressRef.current = 1
+        finishSpeaking()
+      }
+      utterance.onerror = () => {
+        if (browserUtteranceRef.current !== utterance) return
+        browserUtteranceRef.current = null
+        browserSpeechRef.current = false
+        finishSpeaking()
+      }
+
+      browserUtteranceRef.current = utterance
+      browserSpeechRef.current = true
+      playbackProgressRef.current = 0
+      synth.speak(utterance)
+      return true
+    },
+    [finishSpeaking, playbackProgressRef],
+  )
+
+  const stopSpeaking = useCallback(() => {
+    stopPlayback()
+    cancelBrowserSpeech()
+  }, [cancelBrowserSpeech, stopPlayback])
 
   const ensureSpeechUrl = useCallback(async (turnId: string, text: string) => {
     const cached = speechUrls.current.get(turnId)
@@ -150,17 +228,19 @@ export function useConversation(initialLevel: ConversationLevel) {
       setPhase('speaking')
       const url = await ensureSpeechUrl(turnId, text)
       if (!url) {
+        if (speakWithBrowser(text)) return
         setSpeakingTurnId(null)
         setPhase('idle')
         return
       }
       const started = await play(url)
       if (!started) {
+        if (speakWithBrowser(text)) return
         setSpeakingTurnId(null)
         setPhase('idle')
       }
     },
-    [ensureSpeechUrl, play],
+    [ensureSpeechUrl, play, speakWithBrowser],
   )
 
   const sendAudio = useCallback(
@@ -240,6 +320,7 @@ export function useConversation(initialLevel: ConversationLevel) {
   const startSession = useCallback(
     async (topicId: string | null) => {
       prime()
+      primeBrowserSpeech()
       setStarting(true)
       setError(null)
       setSummary(null)
@@ -273,13 +354,14 @@ export function useConversation(initialLevel: ConversationLevel) {
         setStarting(false)
       }
     },
-    [level, mode, prime, speakTurn],
+    [level, mode, prime, primeBrowserSpeech, speakTurn],
   )
 
   const beginTurn = useCallback(async () => {
     if (!session || phase === 'processing') return
     prime()
-    stopPlayback()
+    primeBrowserSpeech()
+    stopSpeaking()
     setSpeakingTurnId(null)
     setError(null)
     setPendingTranscript('')
@@ -290,7 +372,7 @@ export function useConversation(initialLevel: ConversationLevel) {
       startSpeech()
     }
     setPhase(started ? 'listening' : 'error')
-  }, [mic, phase, prime, resetSpeech, session, startSpeech, stopPlayback])
+  }, [mic, phase, prime, primeBrowserSpeech, resetSpeech, session, startSpeech, stopSpeaking])
 
   const endTurn = useCallback(() => {
     if (mic.status === 'recording') mic.stop()
@@ -298,18 +380,18 @@ export function useConversation(initialLevel: ConversationLevel) {
   }, [mic, stopSpeech])
 
   const interrupt = useCallback(() => {
-    stopPlayback()
+    stopSpeaking()
     setSpeakingTurnId(null)
     setPhase('idle')
     if (mode === 'hands-free' && session?.status === 'active') void resumeListening()
-  }, [mode, resumeListening, session, stopPlayback])
+  }, [mode, resumeListening, session, stopSpeaking])
 
   const replay = useCallback(
     async (turnId: string, text: string) => {
-      stopPlayback()
+      stopSpeaking()
       await speakTurn(turnId, text)
     },
-    [speakTurn, stopPlayback],
+    [speakTurn, stopSpeaking],
   )
 
   const changeMode = useCallback(
@@ -337,7 +419,7 @@ export function useConversation(initialLevel: ConversationLevel) {
   const endSession = useCallback(async (): Promise<ConversationSummary | null> => {
     if (!session) return null
 
-    stopPlayback()
+    stopSpeaking()
     setSpeakingTurnId(null)
     if (mic.status === 'recording') {
       discardBlobRef.current = true
@@ -368,10 +450,10 @@ export function useConversation(initialLevel: ConversationLevel) {
     } finally {
       setEnding(false)
     }
-  }, [mic, resetSpeech, session, stopPlayback, stopSpeech])
+  }, [mic, resetSpeech, session, stopSpeaking, stopSpeech])
 
   const newSession = useCallback(() => {
-    stopPlayback()
+    stopSpeaking()
     if (mic.status === 'recording') {
       discardBlobRef.current = true
       mic.stop()
@@ -389,11 +471,11 @@ export function useConversation(initialLevel: ConversationLevel) {
     setSpeakingTurnId(null)
     setPendingTranscript('')
     setPhase('idle')
-  }, [mic, resetSpeech, stopPlayback, stopSpeech])
+  }, [mic, resetSpeech, stopSpeaking, stopSpeech])
 
   const resumeSession = useCallback(
     async (sessionId: string): Promise<ConversationSummary | null> => {
-      stopPlayback()
+      stopSpeaking()
       setError(null)
       setPendingTranscript('')
       try {
@@ -430,7 +512,7 @@ export function useConversation(initialLevel: ConversationLevel) {
         return null
       }
     },
-    [stopPlayback],
+    [stopSpeaking],
   )
 
   const loadHistory = useCallback(async () => {
@@ -465,13 +547,21 @@ export function useConversation(initialLevel: ConversationLevel) {
 
   const getLevel = useCallback(() => {
     if (phase === 'listening') return mic.volumeRef.current
-    if (phase === 'speaking') return playbackLevelRef.current
+    if (phase === 'speaking') {
+      // speechSynthesis exposes no analyser, so the orb gets a gentle synthetic
+      // breath instead of freezing while the browser voice reads the line.
+      if (browserSpeechRef.current) return 0.34 + Math.sin(Date.now() / 110) * 0.1
+      return playbackLevelRef.current
+    }
     return 0
   }, [mic.volumeRef, phase, playbackLevelRef])
 
   const getBands = useCallback(() => {
     if (phase === 'listening') return mic.bandsRef.current
-    if (phase === 'speaking') return playbackBandsRef.current
+    if (phase === 'speaking') {
+      if (browserSpeechRef.current) return EMPTY_BANDS
+      return playbackBandsRef.current
+    }
     return SILENT_BANDS
   }, [mic.bandsRef, phase, playbackBandsRef])
 
@@ -503,7 +593,7 @@ export function useConversation(initialLevel: ConversationLevel) {
     micSeconds: mic.seconds,
     micError: mic.errorMessage,
     handsFreeSpeaking,
-    liveTranscript: speech.interimTranscript,
+    liveTranscript: speech.liveTranscript,
     speechSupported: speech.supported,
     pendingTranscript,
     orbState,

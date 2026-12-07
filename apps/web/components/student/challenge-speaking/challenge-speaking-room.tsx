@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils'
 import { ConsentGate } from './consent-gate'
 import { DeviceSettingsDialog } from './device-settings-dialog'
 import { formatClock, initialsOf } from './format'
+import { LobbyPreview } from './lobby-preview'
 import { MatchmakingSettings, PrimaryAction } from './matchmaking-settings'
 import { ReportDialog } from './report-dialog'
 import { SessionStage } from './session-stage'
@@ -413,6 +414,13 @@ export function ChallengeSpeakingRoom({ student, initialConsent }: ChallengeSpea
             />
           )}
 
+          <LobbyPreview
+            student={{ name: student.name, level: student.level }}
+            media={media}
+            mediaPreference={mediaPreference}
+            onOpenDevices={() => setDevicesOpen(true)}
+          />
+
           <MatchmakingSettings
             gameModel={gameModel}
             matchMode={matchMode}
@@ -440,22 +448,6 @@ export function ChallengeSpeakingRoom({ student, initialConsent }: ChallengeSpea
             onCancel={() => void cancelSearch()}
           />
 
-          <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-card px-3.5 py-2.5 ring-1 ring-foreground/10">
-            <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
-              Perangkat
-            </span>
-            <span className="font-mono text-[10px] text-foreground">
-              {media.cameraOn ? 'Kamera siap' : 'Kamera mati'} · {media.micOn ? 'Mikrofon siap' : 'Mikrofon mati'}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setDevicesOpen(true)}
-              className="ml-auto h-8"
-            >
-              Uji perangkat
-            </Button>
-          </div>
         </div>
       )}
 

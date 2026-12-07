@@ -77,6 +77,12 @@ export interface UseSpeechRecognition {
   /** Interim text while speaking, for live feedback. */
   interimTranscript: string
   /**
+   * Everything recognised so far, settled words plus the interim tail. This is
+   * what the caption under the orb shows: browsers often emit only final
+   * results, so reading `interimTranscript` alone left the caption empty.
+   */
+  liveTranscript: string
+  /**
    * Final text accumulated so far. Readable before `onend` fires, so a caller
    * that stops the microphone and the recognizer together can send the text
    * without waiting for the recognition to settle.
@@ -96,6 +102,7 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
 
   const [status, setStatus] = useState<SpeechRecognitionStatus>(supported ? 'idle' : 'unsupported')
   const [interimTranscript, setInterimTranscript] = useState('')
+  const [liveTranscript, setLiveTranscript] = useState('')
   const [result, setResult] = useState<SpeechRecognitionResult | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
@@ -123,6 +130,7 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
     setResult(null)
     setErrorMessage(null)
     setInterimTranscript('')
+    setLiveTranscript('')
     finalPartsRef.current = []
     finalTranscriptRef.current = ''
     stopRequestedRef.current = false
@@ -145,6 +153,9 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
       }
       finalTranscriptRef.current = finalPartsRef.current.join(' ').replace(/\s+/g, ' ').trim()
       setInterimTranscript(interim)
+      setLiveTranscript(
+        [finalTranscriptRef.current, interim.trim()].filter(Boolean).join(' ').replace(/\s+/g, ' '),
+      )
     }
 
     recognition.onerror = (event) => {
@@ -171,6 +182,7 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
       const durationMs = Math.max(0, Date.now() - startedAtRef.current)
       setStatus('idle')
       setInterimTranscript('')
+      setLiveTranscript(transcript)
       setResult(transcript ? { transcript, durationMs, confidence: null } : null)
     }
 
@@ -202,9 +214,21 @@ export function useSpeechRecognition(lang = 'en-US'): UseSpeechRecognition {
     startedAtRef.current = 0
     setStatus(Ctor ? 'idle' : 'unsupported')
     setInterimTranscript('')
+    setLiveTranscript('')
     setResult(null)
     setErrorMessage(null)
   }, [Ctor])
 
-  return { supported, status, interimTranscript, finalTranscriptRef, start, stop, reset, result, errorMessage }
+  return {
+    supported,
+    status,
+    interimTranscript,
+    liveTranscript,
+    finalTranscriptRef,
+    start,
+    stop,
+    reset,
+    result,
+    errorMessage,
+  }
 }
