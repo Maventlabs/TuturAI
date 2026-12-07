@@ -13,6 +13,8 @@ interface VideoTileProps {
   name: string
   level: number
   videoTrack: LocalVideoTrack | RemoteVideoTrack | null
+  /** Lobby preview: a plain getUserMedia stream, before LiveKit takes over. */
+  mediaStream?: MediaStream | null
   micOn: boolean
   cameraOn: boolean
   speaking?: boolean
@@ -30,6 +32,7 @@ export function VideoTile({
   name,
   level,
   videoTrack,
+  mediaStream = null,
   micOn,
   cameraOn,
   speaking = false,
@@ -50,7 +53,16 @@ export function VideoTile({
     }
   }, [videoTrack])
 
-  const showVideo = Boolean(videoTrack) && status === 'live'
+  useEffect(() => {
+    const element = videoRef.current
+    if (!element || videoTrack || !mediaStream) return
+    element.srcObject = mediaStream
+    return () => {
+      element.srcObject = null
+    }
+  }, [mediaStream, videoTrack])
+
+  const showVideo = Boolean(videoTrack || mediaStream) && status === 'live'
   const busy = BUSY_STATUSES.includes(status)
 
   return (

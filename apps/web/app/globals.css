@@ -102,13 +102,13 @@
   --dock: #2f6df5;
   --dock-foreground: #ffffff;
 
-  /* The AI tutor stage is a voice-call surface: always near-black, so the orb
-     and the spoken words are the only things in focus. */
-  --stage: #0a0a0d;
-  --stage-foreground: #f5f5f7;
-  --stage-muted: #a1a1a8;
-  --stage-line: rgba(255, 255, 255, 0.1);
-  --stage-raised: rgba(255, 255, 255, 0.06);
+  /* The AI tutor stage is a voice-call surface on a white canvas in every
+     theme, so the blue orb and the spoken words are the only things in focus. */
+  --stage: #ffffff;
+  --stage-foreground: #101014;
+  --stage-muted: #6e6e73;
+  --stage-line: rgba(16, 16, 20, 0.1);
+  --stage-raised: rgba(16, 16, 20, 0.045);
 
   /* precision-blue brand palette (AGENTS.md section 5) */
   --background: #f5f5f7;
@@ -186,11 +186,11 @@
   --ink-muted: #a1a1a8;
   --dock: #2f6df5;
   --dock-foreground: #ffffff;
-  --stage: #0a0a0d;
-  --stage-foreground: #f5f5f7;
-  --stage-muted: #a1a1a8;
-  --stage-line: rgba(255, 255, 255, 0.1);
-  --stage-raised: rgba(255, 255, 255, 0.06);
+  --stage: #ffffff;
+  --stage-foreground: #101014;
+  --stage-muted: #6e6e73;
+  --stage-line: rgba(16, 16, 20, 0.1);
+  --stage-raised: rgba(16, 16, 20, 0.045);
   --foreground: #f5f5f7;
   --card: #1c1c21;
   --card-foreground: #f5f5f7;
@@ -283,6 +283,20 @@
   min-height: calc(100dvh / var(--page-zoom, 1));
 }
 
+/* The tutor stage fills the content area between the topbar (4rem) and the
+   floating dock (7rem of main padding), so the dock stays reachable. Divided
+   by the page zoom for the same reason as .page-zoom-min-screen. */
+.tutor-stage-min {
+  min-height: calc((100dvh - 12.5rem) / var(--page-zoom, 1));
+}
+
+/* The AI tutor is a full-bleed white call screen, not a card on the canvas:
+   the route paints the whole content area white so no grey frame shows around
+   the stage. */
+main:has(> .tutor-stage) {
+  background: var(--stage);
+}
+
 /* AI tutor voice stage. The stage pins the brand blue locally so the orb and
    the mic button look identical in light and dark themes, and the orb keeps a
    pale face instead of following --card. */
@@ -290,7 +304,9 @@
   --primary: #2f6df5;
   --primary-foreground: #ffffff;
   --ring: #5b8cff;
-  --destructive: #ff8a8e;
+  /* The stage is white in both themes, so the error red has to be the dark
+     one: the old #ff8a8e only reached ~2:1 on white. */
+  --destructive: #dc2f34;
 }
 
 .tutor-orb {

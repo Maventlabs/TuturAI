@@ -19,7 +19,7 @@ interface TutorCaptionsProps {
 }
 
 const FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
 
 /**
  * The live transcript under the orb: what the microphone heard, then the
@@ -72,13 +72,15 @@ export function TutorCaptions({
           </div>
         ) : phase === 'listening' ? (
           <p className="text-sm leading-relaxed text-stage-muted">
-            {speechSupported ? 'Bicara sekarang…' : 'Mendengarkan…'}
+            {speechSupported
+              ? 'Bicara sekarang…'
+              : 'Mendengarkan… transkrip muncul setelah ucapanmu diproses.'}
           </p>
         ) : null}
 
         {tutorLine ? (
           <div className={cn(studentLine || phase === 'listening' ? 'mt-4' : '')}>
-            <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-accent-soft">
+            <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-primary">
               Tutor{tutorSpeaking ? ' · bersuara' : ''}
             </p>
             <SpokenCaption text={tutorLine} speaking={tutorSpeaking} progressRef={progressRef} className="mt-1.5" />
@@ -98,7 +100,7 @@ export function TutorCaptions({
             type="button"
             onClick={onOpenFeedback}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border border-stage-line bg-stage-raised px-3 py-1.5 text-[11px] font-medium text-stage-foreground transition-colors hover:border-accent-soft/40',
+              'inline-flex items-center gap-1.5 rounded-full border border-stage-line bg-stage-raised px-3 py-1.5 text-[11px] font-medium text-stage-foreground transition-colors hover:border-primary/40',
               FOCUS_RING,
             )}
           >

@@ -2,7 +2,9 @@
 
 import { useState } from 'react'
 import { ConsentGate } from '@/components/student/challenge-speaking/consent-gate'
+import { LobbyPreview } from '@/components/student/challenge-speaking/lobby-preview'
 import { MatchmakingSettings, PrimaryAction } from '@/components/student/challenge-speaking/matchmaking-settings'
+import { useLocalMedia } from '@/components/student/challenge-speaking/use-local-media'
 import { pickMissionForRoom } from '@/components/student/challenge-speaking/missions'
 import { SessionStage } from '@/components/student/challenge-speaking/session-stage'
 import {
@@ -46,6 +48,7 @@ export function ChallengePreviewClient() {
   const [matchMode, setMatchMode] = useState<MatchMode>('1v1')
   const [mediaPreference, setMediaPreference] = useState<MediaPreference>('video')
   const [joinCode, setJoinCode] = useState('')
+  const media = useLocalMedia()
   const mission = pickMissionForRoom('preview-room')
 
   return (
@@ -72,6 +75,12 @@ export function ChallengePreviewClient() {
 
       {view === 'lobby' && (
         <div className="space-y-3">
+          <LobbyPreview
+            student={{ name: 'Nina Wijaya', level: 4 }}
+            media={media}
+            mediaPreference={mediaPreference}
+            onOpenDevices={() => {}}
+          />
           <MatchmakingSettings
             gameModel={gameModel}
             matchMode={matchMode}

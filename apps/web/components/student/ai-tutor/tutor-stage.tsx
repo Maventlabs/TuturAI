@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, History, Loader2, LogOut, Mic, Plus, Settings2, Square } from 'lucide-react'
 import {
@@ -36,7 +36,7 @@ const MODES: Array<{ value: ConversationMode; label: string }> = [
 ]
 
 const FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
 
 export function TutorStage({ initialLevel, studentName }: TutorStageProps) {
   const conversation = useConversation(initialLevel)
@@ -71,14 +71,6 @@ export function TutorStage({ initialLevel, studentName }: TutorStageProps) {
 
   const tutorSpeaking = phase === 'speaking' && speakingTurnId === lastTutor?.id
   const sessionActive = Boolean(session && session.status === 'active')
-
-  useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
-  }, [])
 
   const handlePrimary = () => {
     if (starting || ending) return
@@ -119,7 +111,7 @@ export function TutorStage({ initialLevel, studentName }: TutorStageProps) {
 
   const statusDot =
     phase === 'listening'
-      ? 'bg-accent-soft'
+      ? 'bg-success'
       : phase === 'processing'
         ? 'bg-brand'
         : phase === 'speaking'
@@ -183,9 +175,9 @@ export function TutorStage({ initialLevel, studentName }: TutorStageProps) {
   return (
     <section
       aria-label="TuturAI Tutor"
-      className="tutor-stage fixed inset-0 z-[45] flex flex-col overflow-hidden bg-stage text-stage-foreground"
+      className="tutor-stage tutor-stage-min relative flex flex-col overflow-hidden bg-stage text-stage-foreground"
     >
-      <header className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-between gap-2 px-3 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-1">
+      <header className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-between gap-2 px-3 pt-3 pb-1">
         <Link
           href="/siswa"
           aria-label="Kembali ke beranda siswa"
@@ -260,7 +252,7 @@ export function TutorStage({ initialLevel, studentName }: TutorStageProps) {
         </div>
       </div>
 
-      <div className="shrink-0 px-5 pt-4 pb-[calc(0.9rem+env(safe-area-inset-bottom))]">
+      <div className="shrink-0 px-5 pt-4 pb-4">
         <div className="mx-auto flex w-full max-w-md items-center justify-center gap-6">
           <button
             type="button"
@@ -284,7 +276,7 @@ export function TutorStage({ initialLevel, studentName }: TutorStageProps) {
             aria-label={primaryLabel}
             className={cn(
               'flex size-[4.25rem] cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-transform duration-200 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-70',
-              phase === 'listening' && 'ring-4 ring-accent-soft/30',
+              phase === 'listening' && 'ring-4 ring-primary/20',
               FOCUS_RING,
             )}
           >
